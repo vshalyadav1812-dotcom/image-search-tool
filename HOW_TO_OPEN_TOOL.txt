@@ -1,0 +1,12 @@
+for image search tool to open
+
+ cmd in C:\Users\Pc\.gemini\antigravity\scratch\image_search_tool
+
+cd C:\Users\Pc\.gemini\antigravity\scratch\image_search_tool
+set IMAGE_SEARCH_API_KEY=my-local-secret-123
+set IMAGE_SEARCH_ALLOWED_ROOTS=
+uvicorn main:app --host 127.0.0.1 --port 8000
+
+ then 
+http://localhost:8000/  in ur browser!!
+enter api key=  my-local-secret-123
