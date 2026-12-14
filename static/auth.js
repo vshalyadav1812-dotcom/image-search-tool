@@ -1,6 +1,6 @@
 (() => {
   const KEY_NAME = "imageSearchApiKey";
-  const protectedPaths = new Set(["/index", "/status", "/search", "/search_image", "/image"]);
+  const protectedPaths = new Set(["/index", "/clear", "/status", "/search", "/search_image", "/image"]);
   const nativeFetch = window.fetch.bind(window);
   const apiKey = () => sessionStorage.getItem(KEY_NAME) || "";
 
@@ -51,36 +51,101 @@
     });
   }
 
+  function showImageError(img, reason) {
+    img.alt = reason;
+    img.title = reason;
+    if (img.getAttribute("src")?.startsWith("/image")) {
+      img.removeAttribute("src");
+    }
+    img.style.display = "none";
+
+    const parent = img.parentElement;
+    if (!parent) return;
+    let box = img.nextElementSibling;
+    if (!box || !box.classList.contains("auth-image-error")) {
+      box = document.createElement("div");
+      box.className = "auth-image-error";
+      box.style.cssText = "padding:16px 14px;min-height:96px;display:flex;align-items:center;justify-content:center;text-align:center;font-size:0.82rem;line-height:1.4;color:#fca5a5;background:rgba(127,29,29,0.22);border-bottom:1px solid rgba(255,255,255,0.1);word-break:break-word;";
+      img.insertAdjacentElement("afterend", box);
+    }
+    box.textContent = reason;
+  }
+
+  function clearImageError(img) {
+    img.style.display = "";
+    img.removeAttribute("title");
+    const next = img.nextElementSibling;
+    if (next && next.classList.contains("auth-image-error")) {
+      next.remove();
+    }
+  }
+
   async function protectImage(img) {
-    if (img.dataset.authLoading || !img.src) return;
-    const url = new URL(img.src, window.location.href);
+    const rawSrc = img.dataset.authSrc || img.getAttribute("src") || "";
+    if (img.dataset.authLoading || !rawSrc) return;
+    const url = new URL(rawSrc, window.location.href);
     if (url.origin !== window.location.origin || url.pathname !== "/image") return;
+
+    const canonicalUrl = url.pathname + url.search;
+    if (img.dataset.authLoadedUrl === canonicalUrl && img.src.startsWith("blob:")) return;
+
+    img.dataset.authSrc = canonicalUrl;
     img.dataset.authLoading = "1";
     try {
       const response = await nativeFetch(url, { headers: { "X-API-Key": apiKey() } });
       if (!response.ok) {
-        img.alt = response.status === 401 ? "Enter API key to view this image" : "Image unavailable";
+        let detail = "";
+        try {
+          const payload = await response.json();
+          if (payload && typeof payload.detail === "string") detail = payload.detail;
+        } catch (_) {}
+
+        const reason = response.status === 401
+          ? "Enter API key to view this image"
+          : (detail ? `${response.status}: ${detail}` : "Image unavailable");
+
+        showImageError(img, reason);
+        window.dispatchEvent(new CustomEvent("image-search-image-error", {
+          detail: { status: response.status, message: reason, path: url.searchParams.get("path") || "" }
+        }));
         return;
       }
+
+      if (img.dataset.authBlobUrl) {
+        URL.revokeObjectURL(img.dataset.authBlobUrl);
+      }
       const blobUrl = URL.createObjectURL(await response.blob());
+      clearImageError(img);
       img.dataset.authBlobUrl = blobUrl;
+      img.dataset.authLoadedUrl = canonicalUrl;
       img.src = blobUrl;
     } catch (_) {
-      img.alt = "Image unavailable";
+      showImageError(img, "Image unavailable (network error)");
     } finally {
       delete img.dataset.authLoading;
     }
   }
 
   function watchImages() {
-    document.querySelectorAll('img[src^="/image"]').forEach(protectImage);
+    document.querySelectorAll('img[src^="/image"], img[data-auth-src^="/image"]').forEach(protectImage);
     new MutationObserver(records => records.forEach(record => {
       if (record.type === "attributes" && record.target instanceof HTMLImageElement) protectImage(record.target);
       for (const node of record.addedNodes || []) {
         if (node instanceof HTMLImageElement) protectImage(node);
         if (node.querySelectorAll) node.querySelectorAll("img").forEach(protectImage);
       }
-    })).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["src"] });
+    })).observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["src", "data-auth-src"]
+    });
+    window.addEventListener("image-search-authenticated", () => {
+      document.querySelectorAll('img[data-auth-src^="/image"], img[src^="/image"]').forEach(img => {
+        delete img.dataset.authLoadedUrl;
+        protectImage(img);
+      });
+    });
     window.addEventListener("beforeunload", () => {
       document.querySelectorAll("img[data-auth-blob-url]").forEach(img => URL.revokeObjectURL(img.dataset.authBlobUrl));
     });

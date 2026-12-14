@@ -81,7 +81,7 @@
             color: #e2e8f0;
         }
 
-        input[type="text"], input[type="number"], input[type="file"] {
+        input[type="text"], input[type="number"], input[type="file"], select {
             width: 100%;
             padding: 12px;
             background: rgba(15, 23, 42, 0.5);
@@ -94,8 +94,13 @@
             transition: border-color 0.2s;
         }
 
-        input[type="text"]:focus, input[type="number"]:focus {
+        input[type="text"]:focus, input[type="number"]:focus, select:focus {
             border-color: var(--accent);
+        }
+
+        select option {
+            background: #0f172a;
+            color: #f8fafc;
         }
 
         .hint {
@@ -150,6 +155,30 @@
         button:disabled {
             opacity: 0.6;
             cursor: not-allowed;
+        }
+
+        .btn-row {
+            display: flex;
+            gap: 10px;
+            margin-top: auto;
+        }
+
+        .btn-row button {
+            margin-top: 0;
+        }
+
+        .btn-secondary {
+            width: auto;
+            white-space: nowrap;
+            background: rgba(148, 163, 184, 0.16);
+            border: 1px solid var(--border);
+            color: #e2e8f0;
+            padding: 12px 14px;
+        }
+
+        .btn-secondary:hover {
+            background: rgba(248, 113, 113, 0.22);
+            border-color: rgba(248, 113, 113, 0.4);
         }
 
         .checkbox-container {
@@ -418,7 +447,14 @@
                     <input type="checkbox" id="skipOcr" checked>
                     <label for="skipOcr">Skip OCR extraction (Much faster)</label>
                 </div>
-                <button id="indexBtn" onclick="indexImages()">Initial Scan / Update</button>
+                <div class="checkbox-container">
+                    <input type="checkbox" id="replaceDb" checked>
+                    <label for="replaceDb">Replace existing database (only keep this folder)</label>
+                </div>
+                <div class="btn-row">
+                    <button id="indexBtn" onclick="indexImages()">Initial Scan / Update</button>
+                    <button id="clearBtn" type="button" class="btn-secondary" onclick="clearDatabase()">Clear DB</button>
+                </div>
                 <div id="progressWrap" class="progress-wrap">
                     <div id="progressFill" class="progress-fill"></div>
                 </div>
@@ -428,7 +464,7 @@
             <!-- Panel 2: Semantic Search -->
             <div class="panel">
                 <h3>2. Search by Text</h3>
-                <input type="text" id="searchQuery" placeholder="e.g., 'A sunny beach', 'Receipts'">
+                <input type="text" id="searchQuery" placeholder="e.g., 'nebula', 'bird -screenshot', 'Receipts'">
 
                 <div class="options-row">
                     <div>
@@ -440,6 +476,11 @@
                         <input type="text" id="yearText" placeholder="e.g. 2023">
                     </div>
                 </div>
+
+                <label for="folderText" style="display:block;font-size:0.85rem;color:var(--text-muted);margin-bottom:4px;">Folder Filter</label>
+                <select id="folderText">
+                    <option value="">All indexed folders</option>
+                </select>
 
                 <button onclick="searchImages()">Search Database</button>
             </div>
@@ -463,12 +504,18 @@
                     </div>
                 </div>
 
+                <label for="folderImage" style="display:block;font-size:0.85rem;color:var(--text-muted);margin-bottom:4px;">Folder Filter</label>
+                <select id="folderImage">
+                    <option value="">All indexed folders</option>
+                </select>
+
                 <button onclick="searchByImage()">Reverse Search</button>
             </div>
         </div>
 
         <div id="loading" class="loading">Searching Neural Database...</div>
         <div id="resultsMeta" class="results-meta"></div>
+        <div id="resultsWarning" class="results-meta" style="display:none;color:#fca5a5;background:rgba(127,29,29,0.28);border:1px solid rgba(248,113,113,0.4);border-radius:10px;padding:12px 16px;"></div>
         <div id="results" class="results"></div>
     </div>
 
@@ -476,7 +523,7 @@
     <div id="modalBackdrop" class="modal-backdrop" onclick="closeModal(event)">
         <div class="modal-box" onclick="event.stopPropagation()">
             <button class="modal-close" onclick="closeModal()">Close</button>
-            <img id="modalImg" class="modal-img" src="" alt="Full Preview">
+            <img id="modalImg" class="modal-img" alt="Full Preview">
             <div id="modalBadges"></div>
             <div class="modal-path-row">
                 <div id="modalPath" class="modal-path-text"></div>
@@ -513,12 +560,36 @@
             status.className = 'status-text' + (type ? ' ' + type : '');
         }
 
+        function updateFolderOptions(folders) {
+            const selects = [document.getElementById('folderText'), document.getElementById('folderImage')];
+            const indexDir = cleanPathInput(document.getElementById('indexDir').value);
+            const list = Array.isArray(folders) ? folders : [];
+
+            selects.forEach(sel => {
+                const prev = sel.value;
+                sel.innerHTML = '<option value="">All indexed folders</option>';
+                list.forEach(entry => {
+                    const opt = document.createElement('option');
+                    opt.value = entry.folder;
+                    opt.textContent = `${entry.folder} (${entry.count})`;
+                    sel.appendChild(opt);
+                });
+                if (prev && list.some(e => e.folder === prev)) {
+                    sel.value = prev;
+                } else if (indexDir && list.some(e => e.folder.toLowerCase() === indexDir.toLowerCase())) {
+                    sel.value = list.find(e => e.folder.toLowerCase() === indexDir.toLowerCase()).folder;
+                }
+            });
+        }
+
         async function indexImages() {
             const dirInput = document.getElementById('indexDir');
             const dir = cleanPathInput(dirInput.value);
             dirInput.value = dir;
             const skipOcr = document.getElementById('skipOcr').checked;
+            const replaceExisting = document.getElementById('replaceDb').checked;
             const indexBtn = document.getElementById('indexBtn');
+            const clearBtn = document.getElementById('clearBtn');
 
             if (!dir) {
                 setStatus('Please enter a directory path.', 'error');
@@ -527,18 +598,20 @@
 
             setStatus('Checking directory and starting scan...');
             indexBtn.disabled = true;
+            clearBtn.disabled = true;
 
             try {
                 const res = await fetch('/index', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ directory: dir, skip_ocr: skipOcr })
+                    body: JSON.stringify({ directory: dir, skip_ocr: skipOcr, replace_existing: replaceExisting })
                 });
                 const data = await res.json();
 
                 if (!res.ok) {
                     setStatus(data.detail || data.message || 'Failed to start indexing.', 'error');
                     indexBtn.disabled = false;
+                    clearBtn.disabled = false;
                     return;
                 }
 
@@ -546,6 +619,33 @@
                 pollStatus();
             } catch (e) {
                 setStatus('Network error: ' + e.message, 'error');
+                indexBtn.disabled = false;
+                clearBtn.disabled = false;
+            }
+        }
+
+        async function clearDatabase() {
+            const indexBtn = document.getElementById('indexBtn');
+            const clearBtn = document.getElementById('clearBtn');
+            clearBtn.disabled = true;
+            indexBtn.disabled = true;
+            setStatus('Clearing database...');
+            try {
+                const res = await fetch('/clear', { method: 'POST' });
+                const data = await res.json();
+                if (!res.ok) {
+                    setStatus(data.detail || 'Failed to clear database.', 'error');
+                    return;
+                }
+                setStatus(data.message || 'Database cleared. Total records: 0', 'success');
+                updateFolderOptions([]);
+                document.getElementById('results').innerHTML = '';
+                document.getElementById('resultsMeta').textContent = '';
+                resetResultsWarning();
+            } catch (e) {
+                setStatus('Network error: ' + e.message, 'error');
+            } finally {
+                clearBtn.disabled = false;
                 indexBtn.disabled = false;
             }
         }
@@ -555,6 +655,7 @@
             const progressWrap = document.getElementById('progressWrap');
             const progressFill = document.getElementById('progressFill');
             const indexBtn = document.getElementById('indexBtn');
+            const clearBtn = document.getElementById('clearBtn');
 
             pollTimer = setInterval(async () => {
                 try {
@@ -564,6 +665,7 @@
 
                     if (data.is_indexing) {
                         indexBtn.disabled = true;
+                        clearBtn.disabled = true;
                         const total = data.total_files || 0;
                         const done = data.processed_count ?? data.image_count ?? 0;
                         if (total > 0) {
@@ -578,8 +680,10 @@
                         clearInterval(pollTimer);
                         pollTimer = null;
                         indexBtn.disabled = false;
+                        clearBtn.disabled = false;
                         progressWrap.style.display = 'none';
                         progressFill.style.width = '0%';
+                        updateFolderOptions(data.folders);
 
                         if (data.last_error) {
                             setStatus(`Indexing error: ${data.last_error}`, 'error');
@@ -593,13 +697,17 @@
                     clearInterval(pollTimer);
                     pollTimer = null;
                     indexBtn.disabled = false;
+                    clearBtn.disabled = false;
                 }
             }, 1000);
         }
 
         function openModal(item) {
             currentModalPath = item.path;
-            document.getElementById('modalImg').src = `/image?path=${encodeURIComponent(item.path)}`;
+            const modalImg = document.getElementById('modalImg');
+            modalImg.removeAttribute('src');
+            delete modalImg.dataset.authLoadedUrl;
+            modalImg.dataset.authSrc = `/image?path=${encodeURIComponent(item.path)}`;
             document.getElementById('modalPath').textContent = item.path;
             document.getElementById('copyPathBtn').textContent = 'Copy Path';
 
@@ -622,6 +730,9 @@
 
         function closeModal() {
             document.getElementById('modalBackdrop').classList.remove('open');
+            const modalImg = document.getElementById('modalImg');
+            modalImg.removeAttribute('src');
+            modalImg.removeAttribute('data-auth-src');
         }
 
         async function copyModalPath() {
@@ -634,9 +745,28 @@
             }
         }
 
+        function resetResultsWarning() {
+            const warn = document.getElementById('resultsWarning');
+            warn.style.display = 'none';
+            warn.textContent = '';
+        }
+
+        window.addEventListener('image-search-image-error', (e) => {
+            const detail = e.detail || {};
+            const warn = document.getElementById('resultsWarning');
+            if (detail.status === 403) {
+                warn.textContent = 'Some images could not be displayed because their folders are outside IMAGE_SEARCH_ALLOWED_ROOTS. Include those folders (separated by ";" on Windows) and restart the server.';
+                warn.style.display = 'block';
+            } else if (detail.status === 404 && !warn.textContent) {
+                warn.textContent = 'Some indexed images could not be found on disk or in the current index.';
+                warn.style.display = 'block';
+            }
+        });
+
         function renderResults(data, resultsDiv, metaDiv) {
             resultsDiv.innerHTML = '';
             metaDiv.textContent = '';
+            resetResultsWarning();
 
             if (data.results && data.results.length > 0) {
                 metaDiv.textContent = `Showing ${data.results.length} matching image${data.results.length === 1 ? '' : 's'} (click any card for details)`;
@@ -650,12 +780,15 @@
                     if (item.year) {
                         tagsHTML += `<span class="badge card-year">${escapeHtml(item.year)}</span>`;
                     }
+                    if (Array.isArray(item.match_reasons) && item.match_reasons.includes('Filename')) {
+                        tagsHTML += `<span class="badge card-year">Filename</span>`;
+                    }
                     if (item.ocr_text && item.ocr_text.trim()) {
                         tagsHTML += `<span class="badge card-ocr-badge">OCR</span>`;
                     }
 
                     card.innerHTML = `
-                        <img src="${imgUrl}" alt="Result" loading="lazy">
+                        <img data-auth-src="${imgUrl}" alt="Loading preview..." loading="lazy">
                         <div class="card-content">
                             ${tagsHTML}
                             <p class="card-path" title="${escapeHtml(item.path)}">${escapeHtml(fileName)}</p>
@@ -673,6 +806,7 @@
             const query = document.getElementById('searchQuery').value.trim();
             const topK = document.getElementById('topKText').value || 20;
             const year = document.getElementById('yearText').value.trim();
+            const folder = document.getElementById('folderText').value;
             const resultsDiv = document.getElementById('results');
             const metaDiv = document.getElementById('resultsMeta');
             const loading = document.getElementById('loading');
@@ -686,6 +820,7 @@
             try {
                 let url = `/search?query=${encodeURIComponent(query)}&top_k=${encodeURIComponent(topK)}`;
                 if (year) url += `&year=${encodeURIComponent(year)}`;
+                if (folder) url += `&folder=${encodeURIComponent(folder)}`;
 
                 const res = await fetch(url);
                 const data = await res.json();
@@ -705,6 +840,7 @@
             const fileInput = document.getElementById('imageInput');
             const topK = document.getElementById('topKImage').value || 20;
             const year = document.getElementById('yearImage').value.trim();
+            const folder = document.getElementById('folderImage').value;
             const resultsDiv = document.getElementById('results');
             const metaDiv = document.getElementById('resultsMeta');
             const loading = document.getElementById('loading');
@@ -720,6 +856,7 @@
 
             let url = `/search_image?top_k=${encodeURIComponent(topK)}`;
             if (year) url += `&year=${encodeURIComponent(year)}`;
+            if (folder) url += `&folder=${encodeURIComponent(folder)}`;
 
             try {
                 const res = await fetch(url, {
@@ -793,6 +930,7 @@
                         setStatus(data.detail || 'Authentication required.', 'error');
                         return;
                     }
+                    updateFolderOptions(data.folders);
                     if (data.is_indexing) {
                         pollStatus();
                     } else if (data.image_count >= 0) {
