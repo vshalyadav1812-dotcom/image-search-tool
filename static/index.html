@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>AI Image Search - Premium</title>
+    <title>AI Image Search</title>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;800&display=swap" rel="stylesheet">
     <style>
         :root {
@@ -14,6 +14,8 @@
             --accent: #3b82f6;
             --accent-hover: #2563eb;
             --border: rgba(255, 255, 255, 0.1);
+            --error: #f87171;
+            --success: #4ade80;
         }
 
         * {
@@ -63,6 +65,8 @@
             padding: 24px;
             box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);
             transition: transform 0.2s, box-shadow 0.2s;
+            display: flex;
+            flex-direction: column;
         }
 
         .panel:hover {
@@ -94,6 +98,12 @@
             border-color: var(--accent);
         }
 
+        .hint {
+            font-size: 0.78rem;
+            color: var(--text-muted);
+            margin: -10px 0 14px;
+        }
+
         .options-row {
             display: flex;
             gap: 10px;
@@ -103,12 +113,16 @@
         .options-row > div {
             flex: 1;
         }
-        
+
         .options-row label {
             display: block;
             font-size: 0.85rem;
             color: var(--text-muted);
             margin-bottom: 4px;
+        }
+
+        .options-row input {
+            margin-bottom: 0;
         }
 
         button {
@@ -122,6 +136,7 @@
             font-size: 1rem;
             cursor: pointer;
             transition: background 0.2s, transform 0.1s;
+            margin-top: auto;
         }
 
         button:hover {
@@ -130,6 +145,11 @@
 
         button:active {
             transform: scale(0.98);
+        }
+
+        button:disabled {
+            opacity: 0.6;
+            cursor: not-allowed;
         }
 
         .checkbox-container {
@@ -145,12 +165,68 @@
             cursor: pointer;
         }
 
+        .progress-wrap {
+            width: 100%;
+            height: 6px;
+            background: rgba(15, 23, 42, 0.6);
+            border-radius: 999px;
+            overflow: hidden;
+            margin-top: 12px;
+            display: none;
+        }
+
+        .progress-fill {
+            height: 100%;
+            width: 0%;
+            background: linear-gradient(90deg, #3b82f6, #a78bfa);
+            transition: width 0.3s ease;
+        }
+
         .status-text {
             display: block;
             margin-top: 10px;
-            font-size: 0.9rem;
-            color: #94a3b8;
+            font-size: 0.88rem;
+            color: var(--text-muted);
             text-align: center;
+            word-break: break-word;
+        }
+
+        .status-text.error {
+            color: var(--error);
+        }
+
+        .status-text.success {
+            color: var(--success);
+        }
+
+        .drop-zone {
+            border: 1px dashed rgba(255, 255, 255, 0.2);
+            border-radius: 8px;
+            padding: 10px;
+            margin-bottom: 16px;
+            background: rgba(15, 23, 42, 0.4);
+            transition: border-color 0.2s, background 0.2s;
+        }
+
+        .drop-zone.dragover {
+            border-color: var(--accent);
+            background: rgba(59, 130, 246, 0.12);
+        }
+
+        .drop-zone input[type="file"] {
+            margin-bottom: 0;
+            border: none;
+            background: transparent;
+            padding: 4px;
+        }
+
+        .query-preview {
+            display: none;
+            margin-top: 10px;
+            max-height: 110px;
+            width: 100%;
+            object-fit: contain;
+            border-radius: 6px;
         }
 
         .loading {
@@ -167,11 +243,18 @@
             50% { opacity: 0.5; }
         }
 
+        .results-meta {
+            text-align: center;
+            color: var(--text-muted);
+            font-size: 0.9rem;
+            margin-bottom: 16px;
+        }
+
         /* Masonry Grid */
         .results {
             column-count: 1;
             column-gap: 20px;
-            margin-top: 20px;
+            margin-top: 10px;
         }
 
         @media (min-width: 600px) { .results { column-count: 2; } }
@@ -185,11 +268,12 @@
             overflow: hidden;
             margin-bottom: 20px;
             break-inside: avoid;
-            transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+            cursor: pointer;
+            transition: transform 0.25s cubic-bezier(0.4, 0, 0.2, 1), box-shadow 0.25s;
         }
 
         .card:hover {
-            transform: scale(1.03);
+            transform: scale(1.02);
             z-index: 10;
             box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.5);
         }
@@ -202,30 +286,32 @@
         }
 
         .card-content {
-            padding: 16px;
+            padding: 14px;
+        }
+
+        .badge {
+            display: inline-block;
+            padding: 4px 8px;
+            border-radius: 4px;
+            font-size: 0.78rem;
+            font-weight: 600;
+            margin-bottom: 8px;
+            margin-right: 6px;
         }
 
         .card-score {
-            display: inline-block;
             background: rgba(59, 130, 246, 0.2);
             color: #60a5fa;
-            padding: 4px 8px;
-            border-radius: 4px;
-            font-size: 0.8rem;
-            font-weight: 600;
-            margin-bottom: 8px;
         }
 
         .card-year {
-            display: inline-block;
             background: rgba(167, 139, 250, 0.2);
             color: #a78bfa;
-            padding: 4px 8px;
-            border-radius: 4px;
-            font-size: 0.8rem;
-            font-weight: 600;
-            margin-bottom: 8px;
-            margin-left: 8px;
+        }
+
+        .card-ocr-badge {
+            background: rgba(74, 222, 128, 0.15);
+            color: #4ade80;
         }
 
         .card-path {
@@ -234,6 +320,88 @@
             word-break: break-all;
         }
 
+        /* Lightbox Modal */
+        .modal-backdrop {
+            position: fixed;
+            inset: 0;
+            background: rgba(2, 6, 23, 0.85);
+            backdrop-filter: blur(6px);
+            display: none;
+            align-items: center;
+            justify-content: center;
+            padding: 24px;
+            z-index: 100;
+        }
+
+        .modal-backdrop.open {
+            display: flex;
+        }
+
+        .modal-box {
+            background: #1e293b;
+            border: 1px solid var(--border);
+            border-radius: 16px;
+            max-width: 900px;
+            width: 100%;
+            max-height: 90vh;
+            overflow: auto;
+            padding: 20px;
+            position: relative;
+        }
+
+        .modal-close {
+            position: absolute;
+            top: 14px;
+            right: 14px;
+            width: auto;
+            padding: 6px 12px;
+            background: rgba(15, 23, 42, 0.8);
+            font-size: 0.9rem;
+        }
+
+        .modal-img {
+            width: 100%;
+            max-height: 60vh;
+            object-fit: contain;
+            border-radius: 8px;
+            background: #0f172a;
+            margin-bottom: 16px;
+        }
+
+        .modal-path-row {
+            display: flex;
+            gap: 10px;
+            align-items: center;
+            margin-bottom: 12px;
+        }
+
+        .modal-path-text {
+            flex: 1;
+            font-size: 0.88rem;
+            color: #cbd5e1;
+            word-break: break-all;
+            background: rgba(15, 23, 42, 0.6);
+            padding: 8px 12px;
+            border-radius: 8px;
+        }
+
+        .copy-btn {
+            width: auto;
+            padding: 8px 14px;
+            font-size: 0.85rem;
+            white-space: nowrap;
+        }
+
+        .modal-ocr {
+            background: rgba(15, 23, 42, 0.6);
+            padding: 12px;
+            border-radius: 8px;
+            font-size: 0.85rem;
+            color: var(--text-muted);
+            white-space: pre-wrap;
+            max-height: 150px;
+            overflow: auto;
+        }
     </style>
 </head>
 <body>
@@ -244,12 +412,16 @@
             <!-- Panel 1: Indexing -->
             <div class="panel">
                 <h3>1. Index Database</h3>
-                <input type="text" id="indexDir" placeholder="Path to images (e.g., C:/Images)">
+                <input type="text" id="indexDir" placeholder='Folder path (e.g. D:\Photos or "C:\Images")'>
+                <p class="hint">Accepts pasted Windows paths with quotes, forward/back slashes, or ~.</p>
                 <div class="checkbox-container">
                     <input type="checkbox" id="skipOcr" checked>
                     <label for="skipOcr">Skip OCR extraction (Much faster)</label>
                 </div>
-                <button onclick="indexImages()">Initial Scan / Update</button>
+                <button id="indexBtn" onclick="indexImages()">Initial Scan / Update</button>
+                <div id="progressWrap" class="progress-wrap">
+                    <div id="progressFill" class="progress-fill"></div>
+                </div>
                 <span id="indexStatus" class="status-text"></span>
             </div>
 
@@ -257,7 +429,7 @@
             <div class="panel">
                 <h3>2. Search by Text</h3>
                 <input type="text" id="searchQuery" placeholder="e.g., 'A sunny beach', 'Receipts'">
-                
+
                 <div class="options-row">
                     <div>
                         <label>Max Results</label>
@@ -275,8 +447,11 @@
             <!-- Panel 3: Reverse Image Search -->
             <div class="panel">
                 <h3>3. Search by Image</h3>
-                <input type="file" id="imageInput" accept="image/*">
-                
+                <div id="dropZone" class="drop-zone">
+                    <input type="file" id="imageInput" accept="image/*,.heic,.heif,.tif,.tiff">
+                    <img id="queryPreview" class="query-preview" alt="Query preview">
+                </div>
+
                 <div class="options-row">
                     <div>
                         <label>Max Results</label>
@@ -293,18 +468,65 @@
         </div>
 
         <div id="loading" class="loading">Searching Neural Database...</div>
+        <div id="resultsMeta" class="results-meta"></div>
         <div id="results" class="results"></div>
     </div>
 
+    <!-- Lightbox Modal -->
+    <div id="modalBackdrop" class="modal-backdrop" onclick="closeModal(event)">
+        <div class="modal-box" onclick="event.stopPropagation()">
+            <button class="modal-close" onclick="closeModal()">Close</button>
+            <img id="modalImg" class="modal-img" src="" alt="Full Preview">
+            <div id="modalBadges"></div>
+            <div class="modal-path-row">
+                <div id="modalPath" class="modal-path-text"></div>
+                <button id="copyPathBtn" class="copy-btn" onclick="copyModalPath()">Copy Path</button>
+            </div>
+            <div id="modalOcr" class="modal-ocr" style="display:none;"></div>
+        </div>
+    </div>
+
     <script>
-        async function indexImages() {
-            const dir = document.getElementById('indexDir').value;
-            const skipOcr = document.getElementById('skipOcr').checked;
+        let pollTimer = null;
+        let currentModalPath = '';
+
+        function escapeHtml(str) {
+            return String(str ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        function cleanPathInput(raw) {
+            let s = (raw || '').trim();
+            while (s.length >= 2 && s[0] === s[s.length - 1] && (s[0] === '"' || s[0] === "'")) {
+                s = s.slice(1, -1).trim();
+            }
+            return s;
+        }
+
+        function setStatus(text, type = '') {
             const status = document.getElementById('indexStatus');
+            status.textContent = text;
+            status.className = 'status-text' + (type ? ' ' + type : '');
+        }
 
-            if (!dir) { alert('Please enter a directory path'); return; }
+        async function indexImages() {
+            const dirInput = document.getElementById('indexDir');
+            const dir = cleanPathInput(dirInput.value);
+            dirInput.value = dir;
+            const skipOcr = document.getElementById('skipOcr').checked;
+            const indexBtn = document.getElementById('indexBtn');
 
-            status.textContent = 'Initializing Database...';
+            if (!dir) {
+                setStatus('Please enter a directory path.', 'error');
+                return;
+            }
+
+            setStatus('Checking directory and starting scan...');
+            indexBtn.disabled = true;
 
             try {
                 const res = await fetch('/index', {
@@ -313,80 +535,167 @@
                     body: JSON.stringify({ directory: dir, skip_ocr: skipOcr })
                 });
                 const data = await res.json();
-                status.textContent = data.message;
+
+                if (!res.ok) {
+                    setStatus(data.detail || data.message || 'Failed to start indexing.', 'error');
+                    indexBtn.disabled = false;
+                    return;
+                }
+
+                setStatus(data.message || 'Indexing started...');
                 pollStatus();
             } catch (e) {
-                status.textContent = 'Error: ' + e;
+                setStatus('Network error: ' + e.message, 'error');
+                indexBtn.disabled = false;
             }
         }
 
-        async function pollStatus() {
-            const status = document.getElementById('indexStatus');
-            const interval = setInterval(async () => {
+        function pollStatus() {
+            if (pollTimer) clearInterval(pollTimer);
+            const progressWrap = document.getElementById('progressWrap');
+            const progressFill = document.getElementById('progressFill');
+            const indexBtn = document.getElementById('indexBtn');
+
+            pollTimer = setInterval(async () => {
                 try {
                     const res = await fetch('/status');
+                    if (!res.ok) throw new Error('Status check failed');
                     const data = await res.json();
 
                     if (data.is_indexing) {
-                        status.textContent = `Processing... (Indexed: ${data.image_count})`;
+                        indexBtn.disabled = true;
+                        const total = data.total_files || 0;
+                        const done = data.processed_count ?? data.image_count ?? 0;
+                        if (total > 0) {
+                            progressWrap.style.display = 'block';
+                            const pct = Math.min(100, Math.round((done / total) * 100));
+                            progressFill.style.width = pct + '%';
+                            setStatus(`Indexing: ${done} / ${total} images (${pct}%)`);
+                        } else {
+                            setStatus(`Scanning directory... (${done} processed)`);
+                        }
                     } else {
-                        status.textContent = `Database Active. Total records: ${data.image_count}`;
-                        clearInterval(interval);
+                        clearInterval(pollTimer);
+                        pollTimer = null;
+                        indexBtn.disabled = false;
+                        progressWrap.style.display = 'none';
+                        progressFill.style.width = '0%';
+
+                        if (data.last_error) {
+                            setStatus(`Indexing error: ${data.last_error}`, 'error');
+                        } else if (data.last_message) {
+                            setStatus(`${data.last_message} Total records: ${data.image_count}`, 'success');
+                        } else {
+                            setStatus(`Database Active. Total records: ${data.image_count}`);
+                        }
                     }
                 } catch (e) {
-                    clearInterval(interval);
+                    clearInterval(pollTimer);
+                    pollTimer = null;
+                    indexBtn.disabled = false;
                 }
             }, 1000);
         }
 
-        function renderResults(data, resultsDiv) {
+        function openModal(item) {
+            currentModalPath = item.path;
+            document.getElementById('modalImg').src = `/image?path=${encodeURIComponent(item.path)}`;
+            document.getElementById('modalPath').textContent = item.path;
+            document.getElementById('copyPathBtn').textContent = 'Copy Path';
+
+            let badges = `<span class="badge card-score">Match: ${(item.score * 100).toFixed(1)}%</span>`;
+            if (item.year) {
+                badges += `<span class="badge card-year">${escapeHtml(item.year)}</span>`;
+            }
+            document.getElementById('modalBadges').innerHTML = badges;
+
+            const ocrDiv = document.getElementById('modalOcr');
+            if (item.ocr_text && item.ocr_text.trim()) {
+                ocrDiv.textContent = 'Extracted OCR Text:\n' + item.ocr_text.trim();
+                ocrDiv.style.display = 'block';
+            } else {
+                ocrDiv.style.display = 'none';
+            }
+
+            document.getElementById('modalBackdrop').classList.add('open');
+        }
+
+        function closeModal() {
+            document.getElementById('modalBackdrop').classList.remove('open');
+        }
+
+        async function copyModalPath() {
+            if (!currentModalPath) return;
+            try {
+                await navigator.clipboard.writeText(currentModalPath);
+                document.getElementById('copyPathBtn').textContent = 'Copied!';
+            } catch {
+                document.getElementById('copyPathBtn').textContent = 'Copy failed';
+            }
+        }
+
+        function renderResults(data, resultsDiv, metaDiv) {
             resultsDiv.innerHTML = '';
+            metaDiv.textContent = '';
+
             if (data.results && data.results.length > 0) {
+                metaDiv.textContent = `Showing ${data.results.length} matching image${data.results.length === 1 ? '' : 's'} (click any card for details)`;
                 data.results.forEach(item => {
                     const card = document.createElement('div');
                     card.className = 'card';
                     const imgUrl = `/image?path=${encodeURIComponent(item.path)}`;
-                    
-                    let tagsHTML = `<span class="card-score">Match: ${(item.score * 100).toFixed(1)}%</span>`;
+                    const fileName = item.path.split(/[\\/]/).pop();
+
+                    let tagsHTML = `<span class="badge card-score">Match: ${(item.score * 100).toFixed(1)}%</span>`;
                     if (item.year) {
-                        tagsHTML += `<span class="card-year">${item.year}</span>`;
+                        tagsHTML += `<span class="badge card-year">${escapeHtml(item.year)}</span>`;
+                    }
+                    if (item.ocr_text && item.ocr_text.trim()) {
+                        tagsHTML += `<span class="badge card-ocr-badge">OCR</span>`;
                     }
 
                     card.innerHTML = `
                         <img src="${imgUrl}" alt="Result" loading="lazy">
                         <div class="card-content">
                             ${tagsHTML}
-                            <p class="card-path" title="${item.path}">${item.path.split(/[\\/]/).pop()}</p>
+                            <p class="card-path" title="${escapeHtml(item.path)}">${escapeHtml(fileName)}</p>
                         </div>
                     `;
+                    card.addEventListener('click', () => openModal(item));
                     resultsDiv.appendChild(card);
                 });
             } else {
-                resultsDiv.innerHTML = '<p style="text-align:center; color: #94a3b8; grid-column: 1/-1;">No matching images found in database.</p>';
+                resultsDiv.innerHTML = '<p style="text-align:center; color: #94a3b8; column-span: all;">No matching images found in database.</p>';
             }
         }
 
         async function searchImages() {
-            const query = document.getElementById('searchQuery').value;
-            const topK = document.getElementById('topKText').value;
-            const year = document.getElementById('yearText').value;
+            const query = document.getElementById('searchQuery').value.trim();
+            const topK = document.getElementById('topKText').value || 20;
+            const year = document.getElementById('yearText').value.trim();
             const resultsDiv = document.getElementById('results');
+            const metaDiv = document.getElementById('resultsMeta');
             const loading = document.getElementById('loading');
 
             if (!query) { alert('Please enter a search query'); return; }
 
             loading.style.display = 'block';
             resultsDiv.innerHTML = '';
+            metaDiv.textContent = '';
 
             try {
-                let url = `/search?query=${encodeURIComponent(query)}&top_k=${topK}`;
+                let url = `/search?query=${encodeURIComponent(query)}&top_k=${encodeURIComponent(topK)}`;
                 if (year) url += `&year=${encodeURIComponent(year)}`;
-                
+
                 const res = await fetch(url);
                 const data = await res.json();
-                renderResults(data, resultsDiv);
+                if (!res.ok) {
+                    resultsDiv.innerHTML = `<p style="text-align:center; color: #f87171;">${escapeHtml(data.detail || 'Error querying database.')}</p>`;
+                    return;
+                }
+                renderResults(data, resultsDiv, metaDiv);
             } catch (e) {
-                resultsDiv.innerHTML = '<p>Error querying database.</p>';
+                resultsDiv.innerHTML = `<p style="text-align:center; color: #f87171;">Error querying database: ${escapeHtml(e.message)}</p>`;
             } finally {
                 loading.style.display = 'none';
             }
@@ -394,20 +703,22 @@
 
         async function searchByImage() {
             const fileInput = document.getElementById('imageInput');
-            const topK = document.getElementById('topKImage').value;
-            const year = document.getElementById('yearImage').value;
+            const topK = document.getElementById('topKImage').value || 20;
+            const year = document.getElementById('yearImage').value.trim();
             const resultsDiv = document.getElementById('results');
+            const metaDiv = document.getElementById('resultsMeta');
             const loading = document.getElementById('loading');
 
             if (fileInput.files.length === 0) { alert('Please select an image to reverse search'); return; }
 
             loading.style.display = 'block';
             resultsDiv.innerHTML = '';
+            metaDiv.textContent = '';
 
             const formData = new FormData();
             formData.append('file', fileInput.files[0]);
 
-            let url = `/search_image?top_k=${topK}`;
+            let url = `/search_image?top_k=${encodeURIComponent(topK)}`;
             if (year) url += `&year=${encodeURIComponent(year)}`;
 
             try {
@@ -416,23 +727,83 @@
                     body: formData
                 });
                 const data = await res.json();
-                renderResults(data, resultsDiv);
+                if (!res.ok) {
+                    resultsDiv.innerHTML = `<p style="text-align:center; color: #f87171;">${escapeHtml(data.detail || 'Error searching by image.')}</p>`;
+                    return;
+                }
+                renderResults(data, resultsDiv, metaDiv);
             } catch (e) {
-                resultsDiv.innerHTML = '<p>Error searching by image.</p>';
+                resultsDiv.innerHTML = `<p style="text-align:center; color: #f87171;">Error searching by image: ${escapeHtml(e.message)}</p>`;
             } finally {
                 loading.style.display = 'none';
             }
         }
 
-        // Initialize status on load
-        fetch('/status')
-            .then(r => r.json())
-            .then(data => {
-                if (!data.is_indexing && data.image_count >= 0) {
-                    document.getElementById('indexStatus').textContent = `Database Active. Total records: ${data.image_count}`;
-                }
-            })
-            .catch(e => console.log(e));
+        // Preview selected image and support drag & drop
+        const imageInput = document.getElementById('imageInput');
+        const queryPreview = document.getElementById('queryPreview');
+        const dropZone = document.getElementById('dropZone');
+
+        function showPreview(file) {
+            if (!file) {
+                queryPreview.style.display = 'none';
+                return;
+            }
+            const url = URL.createObjectURL(file);
+            queryPreview.src = url;
+            queryPreview.style.display = 'block';
+        }
+
+        imageInput.addEventListener('change', () => showPreview(imageInput.files[0]));
+
+        dropZone.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            dropZone.classList.add('dragover');
+        });
+        dropZone.addEventListener('dragleave', () => dropZone.classList.remove('dragover'));
+        dropZone.addEventListener('drop', (e) => {
+            e.preventDefault();
+            dropZone.classList.remove('dragover');
+            if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                imageInput.files = e.dataTransfer.files;
+                showPreview(e.dataTransfer.files[0]);
+            }
+        });
+
+        // Keyboard shortcuts: Enter to submit, Escape to close modal
+        document.getElementById('indexDir').addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') indexImages();
+        });
+        document.getElementById('searchQuery').addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') searchImages();
+        });
+        document.getElementById('yearText').addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') searchImages();
+        });
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') closeModal();
+        });
+
+        // Initialize status on load and after API key authentication
+        function loadInitialStatus() {
+            fetch('/status')
+                .then(async r => ({ ok: r.ok, data: await r.json() }))
+                .then(({ ok, data }) => {
+                    if (!ok) {
+                        setStatus(data.detail || 'Authentication required.', 'error');
+                        return;
+                    }
+                    if (data.is_indexing) {
+                        pollStatus();
+                    } else if (data.image_count >= 0) {
+                        setStatus(`Database Active. Total records: ${data.image_count}`);
+                    }
+                })
+                .catch(e => console.log(e));
+        }
+
+        loadInitialStatus();
+        window.addEventListener('image-search-authenticated', loadInitialStatus);
     </script>
 </body>
 </html>

@@ -1,5 +1,5 @@
 # Use official slim Python image
-FROM python:3.9-slim
+FROM python:3.11-slim
 
 # Install system dependencies (specifically Tesseract-OCR)
 RUN apt-get update && apt-get install -y tesseract-ocr libtesseract-dev \
