@@ -1,8 +1,11 @@
+import hashlib
 import hmac
 import io
 import logging
 import os
+import sqlite3
 import threading
+from collections import Counter
 from pathlib import Path
 from typing import Optional
 from urllib.parse import unquote, urlparse
@@ -87,9 +90,28 @@ def normalize_user_path(raw_path: str) -> str:
     return cleaned
 
 
+def _all_available_roots():
+    if os.name == "nt":
+        drives = (
+            os.listdrives()
+            if hasattr(os, "listdrives")
+            else [f"{letter}:\\" for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" if os.path.exists(f"{letter}:\\")]
+        )
+        roots = []
+        for drive in drives:
+            try:
+                roots.append(Path(drive).resolve())
+            except OSError:
+                continue
+        return roots or [Path.home().resolve()]
+    return [Path("/")]
+
+
 def allowed_roots():
     configured = os.getenv("IMAGE_SEARCH_ALLOWED_ROOTS", "").strip()
-    raw_roots = configured.split(os.pathsep) if configured else [str(Path.home())]
+    if not configured or configured == "*":
+        return _all_available_roots()
+    raw_roots = configured.split(os.pathsep)
     return [Path(root).expanduser().resolve() for root in raw_roots if root.strip()]
 
 
@@ -123,12 +145,15 @@ def resolve_allowed_directory(raw_path: str) -> Path:
 class IndexRequest(BaseModel):
     directory: str
     skip_ocr: bool = False
+    replace_existing: bool = False
 
 
-def background_index_task(directory: str, skip_ocr: bool):
+def background_index_task(directory: str, skip_ocr: bool, replace_existing: bool = False):
     global is_indexing, indexing_error, last_index_summary
     try:
-        processed, failed = get_engine().index_directory(directory, skip_ocr)
+        processed, failed = get_engine().index_directory(
+            directory, skip_ocr, replace_existing=replace_existing
+        )
         if processed == 0 and failed == 0:
             last_index_summary = f"No supported images found in {directory}."
         elif failed > 0:
@@ -145,12 +170,15 @@ def background_index_task(directory: str, skip_ocr: bool):
 
 @app.get("/", include_in_schema=False)
 async def serve_index():
-    index_path = Path(__file__).resolve().parent / "static" / "index.html"
+    static_root = Path(__file__).resolve().parent / "static"
+    index_path = static_root / "index.html"
     if not index_path.is_file():
         raise HTTPException(status_code=404, detail="Frontend not found")
     html = index_path.read_text(encoding="utf-8")
-    html = html.replace("</body>", '<script src="/auth.js"></script></body>')
-    return HTMLResponse(content=html)
+    auth_path = static_root / "auth.js"
+    auth_version = hashlib.sha256(auth_path.read_bytes()).hexdigest()[:12] if auth_path.is_file() else "1"
+    html = html.replace("</body>", f'<script src="/auth.js?v={auth_version}"></script></body>')
+    return HTMLResponse(content=html, headers={"Cache-Control": "no-store"})
 
 
 @app.post("/index", dependencies=[Depends(require_api_key)])
@@ -163,8 +191,83 @@ async def index_images(request: IndexRequest, background_tasks: BackgroundTasks)
         indexing_error = ""
         last_index_summary = ""
         is_indexing = True
-    background_tasks.add_task(background_index_task, str(directory), request.skip_ocr)
+    background_tasks.add_task(
+        background_index_task,
+        str(directory),
+        request.skip_ocr,
+        request.replace_existing,
+    )
     return {"message": f"Indexing started for: {directory}", "directory": str(directory)}
+
+
+@app.post("/clear", dependencies=[Depends(require_api_key)])
+async def clear_database():
+    global indexing_error, last_index_summary
+    with _index_lock:
+        if is_indexing:
+            raise HTTPException(status_code=409, detail="Cannot clear database while indexing is in progress")
+    try:
+        removed = get_engine().clear_database()
+        indexing_error = ""
+        last_index_summary = f"Cleared {removed} records from database."
+        return {"cleared": removed, "message": last_index_summary}
+    except Exception:
+        logger.exception("Failed to clear database")
+        raise HTTPException(status_code=500, detail="Failed to clear database")
+
+
+def get_persisted_record_count(db_path: str = "./chroma_db") -> int:
+    """Read the persisted ChromaDB record count without loading the CLIP model."""
+    sqlite_path = Path(db_path) / "chroma.sqlite3"
+    if not sqlite_path.is_file():
+        return 0
+    conn: Optional[sqlite3.Connection] = None
+    try:
+        conn = sqlite3.connect(f"file:{sqlite_path.resolve()}?mode=ro", uri=True)
+        row = conn.execute(
+            "SELECT COUNT(*) FROM embeddings e "
+            "JOIN segments s ON e.segment_id = s.id "
+            "JOIN collections c ON s.collection = c.id "
+            "WHERE c.name = ?",
+            ("images_collection",),
+        ).fetchone()
+        return int(row[0]) if row else 0
+    except Exception:
+        return 0
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def get_persisted_folders(db_path: str = "./chroma_db"):
+    """Read indexed folder counts from ChromaDB sqlite without loading the CLIP model."""
+    sqlite_path = Path(db_path) / "chroma.sqlite3"
+    if not sqlite_path.is_file():
+        return []
+    conn: Optional[sqlite3.Connection] = None
+    try:
+        conn = sqlite3.connect(f"file:{sqlite_path.resolve()}?mode=ro", uri=True)
+        rows = conn.execute(
+            "SELECT em.string_value FROM embedding_metadata em "
+            "JOIN embeddings e ON em.id = e.id "
+            "JOIN segments s ON e.segment_id = s.id "
+            "JOIN collections c ON s.collection = c.id "
+            "WHERE c.name = ? AND em.key = ?",
+            ("images_collection", "path"),
+        ).fetchall()
+        counts: Counter[str] = Counter()
+        for (raw_path,) in rows:
+            if raw_path:
+                counts[str(Path(raw_path).parent)] += 1
+        return [
+            {"folder": folder, "count": cnt}
+            for folder, cnt in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0].lower()))
+        ]
+    except Exception:
+        return []
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 @app.get("/status", dependencies=[Depends(require_api_key)])
@@ -173,14 +276,21 @@ async def get_status():
     processed = 0
     total_files = 0
     failed = 0
+    folders = []
     if _engine is not None:
         try:
             processed = _engine.indexing_count
             total_files = _engine.indexing_total
             failed = _engine.indexing_failed
             count = processed if is_indexing else _engine.collection.count()
+            if not is_indexing and count > 0:
+                folders = _engine.get_indexed_folders()
         except Exception:
             logger.exception("Unable to read index status")
+    elif not is_indexing:
+        count = get_persisted_record_count()
+        if count > 0:
+            folders = get_persisted_folders()
     return {
         "is_indexing": is_indexing,
         "image_count": count,
@@ -189,6 +299,7 @@ async def get_status():
         "failed_count": failed,
         "last_error": indexing_error,
         "last_message": last_index_summary,
+        "folders": folders,
     }
 
 
@@ -197,9 +308,15 @@ async def search(
     query: str = Query(..., min_length=1, max_length=500),
     top_k: int = Query(5, ge=1, le=MAX_RESULTS),
     year: str = Query("", max_length=4),
+    folder: str = Query("", max_length=4096),
 ):
     try:
-        return {"results": get_engine().search(query, top_k=top_k, year_filter=year)}
+        clean_folder = normalize_user_path(folder) if folder else ""
+        return {
+            "results": get_engine().search(
+                query, top_k=top_k, year_filter=year, folder_filter=clean_folder
+            )
+        }
     except Exception:
         logger.exception("Text image search failed")
         raise HTTPException(status_code=500, detail="Image search failed")
@@ -210,6 +327,7 @@ async def search_image(
     file: UploadFile = File(...),
     top_k: int = Query(5, ge=1, le=MAX_RESULTS),
     year: str = Query("", max_length=4),
+    folder: str = Query("", max_length=4096),
 ):
     try:
         contents = await file.read(MAX_UPLOAD_BYTES + 1)
@@ -221,7 +339,12 @@ async def search_image(
                 image = ImageOps.exif_transpose(source).convert("RGB")
         except (OSError, ValueError, Image.DecompressionBombError):
             raise HTTPException(status_code=400, detail="Uploaded file is not a valid supported image")
-        return {"results": get_engine().search_by_image(image, top_k=top_k, year_filter=year)}
+        clean_folder = normalize_user_path(folder) if folder else ""
+        return {
+            "results": get_engine().search_by_image(
+                image, top_k=top_k, year_filter=year, folder_filter=clean_folder
+            )
+        }
     except HTTPException:
         raise
     except Exception:
@@ -241,14 +364,30 @@ async def get_image(path: str = Query(..., min_length=1, max_length=4096)):
     if not image_path.is_file() or image_path.suffix.lower() not in IMAGE_EXTENSIONS:
         raise HTTPException(status_code=404, detail="Image not found")
     if not is_within_allowed_root(image_path):
-        raise HTTPException(status_code=403, detail="Image is outside configured image roots")
+        raise HTTPException(
+            status_code=403,
+            detail="Image is outside configured image roots (IMAGE_SEARCH_ALLOWED_ROOTS)",
+        )
     try:
-        indexed = get_engine().collection.get(where={"path": str(image_path)}, include=["metadatas"])
-        indexed_paths = {
-            Path(item["path"]).resolve()
-            for item in (indexed.get("metadatas") or [])
-            if item and item.get("path")
-        }
+        collection = get_engine().collection
+        indexed = collection.get(where={"path": str(image_path)}, include=["metadatas"])
+        indexed_paths = set()
+        for item in indexed.get("metadatas") or []:
+            if item and item.get("path"):
+                try:
+                    indexed_paths.add(Path(item["path"]).resolve())
+                except (OSError, RuntimeError):
+                    continue
+        if image_path not in indexed_paths:
+            all_indexed = collection.get(include=["metadatas"])
+            for item in all_indexed.get("metadatas") or []:
+                if item and item.get("path"):
+                    try:
+                        if Path(item["path"]).resolve() == image_path:
+                            indexed_paths.add(image_path)
+                            break
+                    except (OSError, RuntimeError):
+                        continue
     except Exception:
         logger.exception("Unable to verify image index membership")
         raise HTTPException(status_code=500, detail="Unable to retrieve image")
