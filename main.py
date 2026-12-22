@@ -17,6 +17,8 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageOps
 from pydantic import BaseModel
 
+from media_store import stable_media_id
+from model_registry import list_supported_models
 from search_engine import ImageSearchEngine
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
@@ -216,8 +218,57 @@ async def clear_database():
         raise HTTPException(status_code=500, detail="Failed to clear database")
 
 
+@app.post("/index/cancel", dependencies=[Depends(require_api_key)])
+async def cancel_indexing():
+    with _index_lock:
+        if not is_indexing or _engine is None:
+            return {"message": "No indexing job is currently running.", "cancelled": False}
+        _engine.cancel_indexing()
+        return {"message": "Cancellation requested.", "cancelled": True}
+
+
+@app.get("/models", dependencies=[Depends(require_api_key)])
+async def get_models():
+    active = None
+    if _engine is not None:
+        active = {
+            "model_id": _engine.model_name,
+            "collection_name": _engine.collection.name,
+            "dimension": _engine.spec.dimension,
+            "num_views": _engine.num_views,
+            "view_aggregation": _engine.view_aggregation,
+            "retrieval_mode": _engine.retrieval_mode,
+        }
+    return {"active": active, "models": list_supported_models()}
+
+
+@app.get("/registry/check", dependencies=[Depends(require_api_key)])
+async def registry_check():
+    try:
+        return get_engine().check_consistency()
+    except Exception:
+        logger.exception("Consistency check failed")
+        raise HTTPException(status_code=500, detail="Consistency check failed")
+
+
 def get_persisted_record_count(db_path: str = "./chroma_db") -> int:
-    """Read the persisted ChromaDB record count without loading the CLIP model."""
+    """Read persisted unique media count (registry first, legacy ChromaDB fallback)."""
+    reg_path = Path(os.getenv("MEDIA_INDEX_DB_PATH", str(Path(db_path).parent / "media_index.db")))
+    if reg_path.is_file():
+        conn: Optional[sqlite3.Connection] = None
+        try:
+            conn = sqlite3.connect(f"file:{reg_path.resolve()}?mode=ro", uri=True)
+            row = conn.execute(
+                "SELECT COUNT(*) FROM media_registry WHERE index_status='indexed'"
+            ).fetchone()
+            if row and int(row[0]) > 0:
+                return int(row[0])
+        except Exception:
+            pass
+        finally:
+            if conn is not None:
+                conn.close()
+
     sqlite_path = Path(db_path) / "chroma.sqlite3"
     if not sqlite_path.is_file():
         return 0
@@ -240,7 +291,26 @@ def get_persisted_record_count(db_path: str = "./chroma_db") -> int:
 
 
 def get_persisted_folders(db_path: str = "./chroma_db"):
-    """Read indexed folder counts from ChromaDB sqlite without loading the CLIP model."""
+    """Read indexed folder counts (registry first, legacy ChromaDB fallback)."""
+    reg_path = Path(os.getenv("MEDIA_INDEX_DB_PATH", str(Path(db_path).parent / "media_index.db")))
+    if reg_path.is_file():
+        conn: Optional[sqlite3.Connection] = None
+        try:
+            conn = sqlite3.connect(f"file:{reg_path.resolve()}?mode=ro", uri=True)
+            rows = conn.execute(
+                "SELECT parent_folder, COUNT(*) FROM media_registry "
+                "WHERE index_status='indexed' GROUP BY parent_folder"
+            ).fetchall()
+            if rows:
+                items = [{"folder": str(f), "count": int(c)} for f, c in rows if f]
+                items.sort(key=lambda x: (-x["count"], x["folder"].lower()))
+                return items
+        except Exception:
+            pass
+        finally:
+            if conn is not None:
+                conn.close()
+
     sqlite_path = Path(db_path) / "chroma.sqlite3"
     if not sqlite_path.is_file():
         return []
@@ -276,13 +346,31 @@ async def get_status():
     processed = 0
     total_files = 0
     failed = 0
+    skipped = 0
+    deleted = 0
+    cancelled = False
+    throughput = 0.0
+    model_id = os.getenv("IMAGE_SEARCH_MODEL", "clip-ViT-B-32")
+    collection_name = ""
     folders = []
     if _engine is not None:
         try:
             processed = _engine.indexing_count
             total_files = _engine.indexing_total
             failed = _engine.indexing_failed
-            count = processed if is_indexing else _engine.collection.count()
+            skipped = getattr(_engine, "indexing_skipped", 0)
+            deleted = getattr(_engine, "indexing_deleted", 0)
+            cancelled = getattr(_engine, "last_cancelled", False)
+            throughput = getattr(_engine, "last_throughput", 0.0)
+            model_id = getattr(_engine, "model_name", model_id)
+            collection_name = getattr(_engine, "collection_name", "")
+            store = getattr(_engine, "store", None)
+            if is_indexing:
+                count = processed
+            elif store is not None:
+                count = store.count()
+            else:
+                count = _engine.collection.count()
             if not is_indexing and count > 0:
                 folders = _engine.get_indexed_folders()
         except Exception:
@@ -297,6 +385,12 @@ async def get_status():
         "processed_count": processed,
         "total_files": total_files,
         "failed_count": failed,
+        "skipped_count": skipped,
+        "deleted_count": deleted,
+        "cancelled": cancelled,
+        "throughput_img_per_s": throughput,
+        "model_id": model_id,
+        "collection_name": collection_name,
         "last_error": indexing_error,
         "last_message": last_index_summary,
         "folders": folders,
@@ -369,25 +463,32 @@ async def get_image(path: str = Query(..., min_length=1, max_length=4096)):
             detail="Image is outside configured image roots (IMAGE_SEARCH_ALLOWED_ROOTS)",
         )
     try:
-        collection = get_engine().collection
-        indexed = collection.get(where={"path": str(image_path)}, include=["metadatas"])
+        engine = get_engine()
         indexed_paths = set()
-        for item in indexed.get("metadatas") or []:
-            if item and item.get("path"):
-                try:
-                    indexed_paths.add(Path(item["path"]).resolve())
-                except (OSError, RuntimeError):
-                    continue
+        store = getattr(engine, "store", None)
+        if store is not None:
+            rec = store.get_media(stable_media_id(str(image_path)))
+            if rec and rec.get("index_status") == "indexed":
+                indexed_paths.add(image_path)
         if image_path not in indexed_paths:
-            all_indexed = collection.get(include=["metadatas"])
-            for item in all_indexed.get("metadatas") or []:
+            collection = engine.collection
+            indexed = collection.get(where={"path": str(image_path)}, include=["metadatas"])
+            for item in indexed.get("metadatas") or []:
                 if item and item.get("path"):
                     try:
-                        if Path(item["path"]).resolve() == image_path:
-                            indexed_paths.add(image_path)
-                            break
+                        indexed_paths.add(Path(item["path"]).resolve())
                     except (OSError, RuntimeError):
                         continue
+            if image_path not in indexed_paths:
+                all_indexed = collection.get(include=["metadatas"])
+                for item in all_indexed.get("metadatas") or []:
+                    if item and item.get("path"):
+                        try:
+                            if Path(item["path"]).resolve() == image_path:
+                                indexed_paths.add(image_path)
+                                break
+                        except (OSError, RuntimeError):
+                            continue
     except Exception:
         logger.exception("Unable to verify image index membership")
         raise HTTPException(status_code=500, detail="Unable to retrieve image")
