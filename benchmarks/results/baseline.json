@@ -1,0 +1,126 @@
+{
+  "mode": "baseline",
+  "timestamp": "2026-12-22T21:35:27",
+  "results": [
+    {
+      "config": "clip_vit_b32_baseline",
+      "indexed_count": 60,
+      "failed_count": 0,
+      "index_time_s": 6.905,
+      "throughput_img_per_s": 8.69,
+      "p5": 0.84,
+      "p10": 0.57,
+      "r50": 1.0,
+      "mrr": 1.0,
+      "ndcg10": 1.0,
+      "latency_p50_ms": 31.17,
+      "latency_p95_ms": 39.55,
+      "ram_before_mb": 438.1,
+      "ram_after_mb": 1058.7,
+      "vram_mb": null,
+      "db_size_mb": 0.678,
+      "queries": [
+        {
+          "query": "sunny beach ocean",
+          "type": "visual",
+          "latency_ms": 33.67,
+          "p5": 1.0,
+          "p10": 0.8,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "green forest plant",
+          "type": "visual",
+          "latency_ms": 32.32,
+          "p5": 1.0,
+          "p10": 0.8,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "space nebula stars",
+          "type": "visual",
+          "latency_ms": 29.9,
+          "p5": 1.0,
+          "p10": 0.8,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "nebula -screenshot",
+          "type": "negation",
+          "latency_ms": 40.95,
+          "p5": 1.0,
+          "p10": 0.8,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "hubble",
+          "type": "filename",
+          "latency_ms": 28.22,
+          "p5": 0.8,
+          "p10": 0.4,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "bee eater",
+          "type": "filename",
+          "latency_ms": 30.0,
+          "p5": 0.4,
+          "p10": 0.2,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "kingfisher",
+          "type": "filename",
+          "latency_ms": 27.05,
+          "p5": 0.2,
+          "p10": 0.1,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "invoice receipt vendor acme",
+          "type": "ocr",
+          "latency_ms": 37.84,
+          "p5": 1.0,
+          "p10": 0.6,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "instrument calibration",
+          "type": "ocr_dark",
+          "latency_ms": 32.06,
+          "p5": 1.0,
+          "p10": 0.6,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "red circle target",
+          "type": "regional",
+          "latency_ms": 30.27,
+          "p5": 1.0,
+          "p10": 0.6,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        }
+      ]
+    }
+  ]
+}
