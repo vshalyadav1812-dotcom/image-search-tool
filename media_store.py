@@ -19,7 +19,7 @@ OCR_ENGINE_VERSION = "tesseract_clahe_v2"
 
 def stable_media_id(canonical_path: str) -> str:
     """Generate a stable deterministic media ID from a canonical file path."""
-    normalized = str(Path(canonical_path).resolve()).lower()
+    normalized = os.path.normcase(str(Path(canonical_path).resolve()))
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:32]
 
 
@@ -495,7 +495,7 @@ class MediaStore:
         with self._lock:
             rows = self._conn.execute(sql, params).fetchall()
 
-        excluded_ids = self.get_excluded_media_ids(neg_escaped) if neg_escaped else set()
+        excluded_ids = self.get_excluded_media_ids(neg_tokens) if neg_escaped else set()
         folder_target = Path(folder_filter).expanduser().resolve() if folder_filter and folder_filter.strip() else None
 
         results: List[Dict[str, Any]] = []
@@ -556,4 +556,75 @@ class MediaStore:
             "missing_in_fts": len(missing_in_fts),
             "orphaned_in_fts": len(orphaned_in_fts),
             "interrupted_runs": [dict(r) for r in interrupted],
+        }
+
+    def repair_consistency(self, vector_media_ids: Set[str]) -> Dict[str, Any]:
+        """Repair drift between registry, FTS5, and vectors.
+
+        - Deletes orphaned FTS5 rows whose media_id is missing from media_registry.
+        - Marks indexed registry rows missing from vectors as 'pending' for re-indexing.
+        - Returns orphaned vector media_ids so the caller can remove them from ChromaDB.
+        """
+        with self._lock:
+            reg_rows = self._conn.execute(
+                "SELECT media_id, canonical_path, content_hash FROM media_registry WHERE index_status='indexed'"
+            ).fetchall()
+            reg_ids = {str(r["media_id"]) for r in reg_rows}
+            fts_ids = {
+                str(r["media_id"]) for r in self._conn.execute("SELECT media_id FROM media_fts").fetchall()
+            }
+
+            missing_in_vectors = sorted(reg_ids - vector_media_ids)
+            orphaned_in_vectors = sorted(vector_media_ids - reg_ids)
+            orphaned_in_fts = sorted(fts_ids - reg_ids)
+            missing_in_fts = sorted(reg_ids - fts_ids)
+
+            if orphaned_in_fts:
+                placeholders = ",".join("?" for _ in orphaned_in_fts)
+                self._conn.execute(
+                    f"DELETE FROM media_fts WHERE media_id IN ({placeholders})", orphaned_in_fts
+                )
+
+            if missing_in_vectors:
+                placeholders = ",".join("?" for _ in missing_in_vectors)
+                self._conn.execute(
+                    f"UPDATE media_registry SET index_status='pending' WHERE media_id IN ({placeholders})",
+                    missing_in_vectors,
+                )
+
+            rebuilt_fts = 0
+            if missing_in_fts:
+                missing_set = set(missing_in_fts)
+                for row in reg_rows:
+                    mid = str(row["media_id"])
+                    if mid not in missing_set:
+                        continue
+                    ocr_row = self._conn.execute(
+                        "SELECT ocr_text FROM ocr_cache WHERE content_hash=?",
+                        (row["content_hash"],),
+                    ).fetchone()
+                    path_obj = Path(row["canonical_path"])
+                    self._conn.execute(
+                        "INSERT INTO media_fts (media_id, filename, folder_path, ocr_text) VALUES (?, ?, ?, ?)",
+                        (
+                            mid,
+                            tokenize_for_fts(path_obj.stem),
+                            tokenize_for_fts(str(path_obj.parent)),
+                            tokenize_for_fts(ocr_row["ocr_text"] if ocr_row else ""),
+                        ),
+                    )
+                    rebuilt_fts += 1
+
+            self._conn.execute(
+                "UPDATE index_runs SET status='recovered', finished_at=? "
+                "WHERE status='running' OR status='interrupted'",
+                (time.time(),),
+            )
+            self._conn.commit()
+
+        return {
+            "orphaned_vector_ids": orphaned_in_vectors,
+            "removed_orphaned_fts": len(orphaned_in_fts),
+            "rebuilt_missing_fts": rebuilt_fts,
+            "marked_pending_for_reindex": len(missing_in_vectors),
         }

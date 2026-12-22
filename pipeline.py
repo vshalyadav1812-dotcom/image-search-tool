@@ -126,7 +126,7 @@ def run_prefetched_pipeline(
     decode_workers = max(1, min(decode_workers, os.cpu_count() or 2, 4))
     ocr_workers = max(1, min(ocr_workers, os.cpu_count() or 2, 4))
     bounded_q: queue.Queue[Any] = queue.Queue(maxsize=max(1, queue_size))
-    producer_errors: List[str] = []
+    progress_lock = threading.Lock()
 
     def _safe_prepare(path: str) -> Optional[PreparedItem]:
         if cancel_event.is_set():
@@ -135,9 +135,9 @@ def run_prefetched_pipeline(
             return prepare_fn(path)
         except Exception as exc:
             msg = f"{path}: {exc}"
-            producer_errors.append(msg)
-            progress.failed += 1
-            progress.errors.append(msg)
+            with progress_lock:
+                progress.failed += 1
+                progress.errors.append(msg)
             print(f"Error loading {path}: {exc}")
             return None
 

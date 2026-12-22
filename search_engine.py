@@ -184,6 +184,11 @@ class ImageSearchEngine:
         self.last_cancelled = False
         self._cancel_event = threading.Event()
 
+    def reset_cancel(self) -> None:
+        """Clear any prior cancellation flag before starting a new indexing job."""
+        self._cancel_event.clear()
+        self.last_cancelled = False
+
     def cancel_indexing(self) -> None:
         """Signal the running indexing pipeline to stop gracefully."""
         self._cancel_event.set()
@@ -403,6 +408,25 @@ class ImageSearchEngine:
             vector_media_ids.add(str(mid) if mid else str(item_id).split("::", 1)[0])
         return self.store.check_consistency(vector_media_ids)
 
+    def repair_consistency(self) -> Dict[str, Any]:
+        """Repair drift across registry, FTS5 index, and active versioned vector collection.
+
+        Never touches legacy collections (e.g. images_collection).
+        """
+        data = self.collection.get(include=["metadatas"])
+        vector_media_ids: Set[str] = set()
+        for item_id, meta in zip(data.get("ids") or [], data.get("metadatas") or []):
+            mid = (meta or {}).get("media_id")
+            vector_media_ids.add(str(mid) if mid else str(item_id).split("::", 1)[0])
+
+        report = self.store.repair_consistency(vector_media_ids)
+        orphaned_vec_ids = report.pop("orphaned_vector_ids", [])
+        if orphaned_vec_ids:
+            self._delete_vectors_for_media(orphaned_vec_ids)
+        report["removed_orphaned_vectors"] = len(orphaned_vec_ids)
+        report["post_check"] = self.check_consistency()
+        return report
+
     def list_legacy_collections(self) -> List[str]:
         """List any pre-existing legacy collections left untouched during migration."""
         names = [c.name if hasattr(c, "name") else str(c) for c in self.chroma_client.list_collections()]
@@ -413,14 +437,16 @@ class ImageSearchEngine:
         directory_path: str,
         skip_ocr: bool = False,
         replace_existing: bool = False,
+        reset_cancel: bool = True,
     ) -> Tuple[int, int]:
         """
         Incrementally scan a directory, storing independent global/regional view embeddings,
         persistent registry metadata, independent OCR cache, and FTS5 index entries.
         Returns (processed_count, failed_count).
         """
-        self._cancel_event.clear()
-        self.last_cancelled = False
+        if reset_cancel:
+            self._cancel_event.clear()
+            self.last_cancelled = False
         spec = self._get_spec()
 
         if replace_existing:
