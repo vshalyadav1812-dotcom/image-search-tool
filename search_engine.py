@@ -3,15 +3,32 @@ import math
 import os
 from pathlib import Path
 import re
-from typing import Any, Dict, List, Optional, Tuple
+import threading
+import time
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import chromadb
 import numpy as np
-from PIL import ExifTags, Image, ImageOps
+from PIL import Image, ImageOps
 from pillow_heif import register_heif_opener
-from sentence_transformers import SentenceTransformer
 
+from media_store import MediaStore, compute_content_hash, stable_media_id
+from model_registry import (
+    EmbeddingBackend,
+    EmbeddingModelSpec,
+    LEGACY_COLLECTION_NAME,
+    create_backend,
+    get_model_spec,
+    validate_collection_compatibility,
+)
 from ocr_service import OCRService
+from pipeline import (
+    PipelineProgress,
+    PreparedItem,
+    choose_batch_size,
+    extract_exif_year,
+    run_prefetched_pipeline,
+)
 
 # Register HEIF opener to support Apple .heic/.heif images natively
 register_heif_opener()
@@ -94,33 +111,97 @@ def _parse_query(raw_query: str) -> Tuple[str, List[str], List[str]]:
     return pos_phrase, pos_tokens, list(dict.fromkeys(neg_tokens))
 
 
+def _has_cuda() -> bool:
+    try:
+        import torch
+
+        return bool(torch.cuda.is_available())
+    except Exception:
+        return False
+
+
 class ImageSearchEngine:
-    def __init__(self, model_name: Optional[str] = None, db_path: str = "./chroma_db"):
+    def __init__(
+        self,
+        model_name: Optional[str] = None,
+        db_path: str = "./chroma_db",
+        registry_path: Optional[str] = None,
+        num_views: Optional[int] = None,
+        view_aggregation: Optional[str] = None,
+        retrieval_mode: Optional[str] = None,
+    ):
         resolved_model = model_name or os.getenv("IMAGE_SEARCH_MODEL", "clip-ViT-B-32")
-        self.model_name = resolved_model
-        self.model = self._load_model(resolved_model)
+        self.backend: EmbeddingBackend = create_backend(resolved_model)
+        self.spec: EmbeddingModelSpec = self.backend.spec
+        self.model_name = self.spec.model_id
+        # Backward-compat attribute for code inspecting self.model directly
+        self.model = getattr(self.backend, "model", None)
 
-        # Initialize persistent vector database
-        self.chroma_client = chromadb.PersistentClient(path=db_path)
-        self.collection = self.chroma_client.get_or_create_collection(
-            name="images_collection",
-            metadata={"hnsw:space": "cosine"},
+        env_views = int(os.getenv("IMAGE_SEARCH_NUM_VIEWS", "2"))
+        self.num_views = int(num_views if num_views is not None else env_views)
+        self.num_views = 1 if self.num_views <= 1 else (2 if self.num_views <= 2 else 4)
+
+        self.view_aggregation = (
+            (view_aggregation or os.getenv("IMAGE_SEARCH_VIEW_AGG", "max")).strip().lower()
         )
+        if self.view_aggregation not in ("max", "weighted"):
+            self.view_aggregation = "max"
 
+        self.retrieval_mode = (
+            (retrieval_mode or os.getenv("IMAGE_SEARCH_RETRIEVAL_MODE", "rrf")).strip().lower()
+        )
+        if self.retrieval_mode not in ("rrf", "weighted", "vector"):
+            self.retrieval_mode = "rrf"
+
+        self.rrf_k = int(os.getenv("IMAGE_SEARCH_RRF_K", "60"))
+        self.default_rerank = os.getenv("IMAGE_SEARCH_RERANK", "0").strip().lower() in ("1", "true", "yes")
+
+        # Initialize persistent vector database using a versioned model-specific collection
+        # (never deletes or overwrites legacy images_collection)
+        self.db_path = db_path
+        self.chroma_client = chromadb.PersistentClient(path=db_path)
+        self.collection_name = self.spec.collection_name
+        self.collection = self.chroma_client.get_or_create_collection(
+            name=self.collection_name,
+            metadata=self.spec.to_metadata(),
+        )
+        validate_collection_compatibility(self.collection.metadata, self.spec)
+
+        # Initialize persistent SQLite media registry, OCR cache, and FTS5 index
+        resolved_registry = registry_path or os.getenv(
+            "MEDIA_INDEX_DB_PATH", str(Path(db_path).parent / "media_index.db")
+        )
+        self.store = MediaStore(resolved_registry)
         self.ocr_service = OCRService()
+
+        # Progress & cancellation state
         self.indexing_count = 0
         self.indexing_total = 0
         self.indexing_failed = 0
+        self.indexing_skipped = 0
+        self.indexing_deleted = 0
+        self.last_throughput = 0.0
+        self.last_cancelled = False
+        self._cancel_event = threading.Event()
 
-    def _load_model(self, model_name: str) -> SentenceTransformer:
-        """Load cached model locally first to avoid network timeouts when offline."""
-        try:
-            return SentenceTransformer(model_name, local_files_only=True)
-        except Exception:
-            return SentenceTransformer(model_name)
+    def cancel_indexing(self) -> None:
+        """Signal the running indexing pipeline to stop gracefully."""
+        self._cancel_event.set()
+
+    def _get_spec(self) -> EmbeddingModelSpec:
+        spec = getattr(self, "spec", None)
+        if spec is not None:
+            return spec
+        return get_model_spec(getattr(self, "model_name", "clip-ViT-B-32"))
 
     def _encode_batch(self, items: List[Any]) -> np.ndarray:
-        """Encode text or image items into L2-normalized float32 embeddings."""
+        """Encode text or image items using the active backend (or fallback self.model)."""
+        backend = getattr(self, "backend", None)
+        if backend is not None and items:
+            if isinstance(items[0], str):
+                return backend.encode_texts(items)
+            return backend.encode_images(items)
+
         try:
             vecs = self.model.encode(items, normalize_embeddings=True)
         except TypeError:
@@ -132,8 +213,10 @@ class ImageSearchEngine:
         norms = np.where(norms > 1e-12, norms, 1.0)
         return arr / norms
 
-    def _encode_text_query(self, raw_query: str) -> Tuple[np.ndarray, str, List[str], List[str]]:
-        """Build a prompt-ensembled (and negation-aware) CLIP query vector."""
+    def _encode_text_query(
+        self, raw_query: str
+    ) -> Tuple[np.ndarray, str, List[str], List[str]]:
+        """Build a prompt-ensembled (and negation-aware) query vector."""
         pos_phrase, pos_tokens, neg_tokens = _parse_query(raw_query)
 
         prompts = [tmpl.format(q=pos_phrase) for tmpl, _ in _PROMPT_TEMPLATES]
@@ -151,10 +234,14 @@ class ImageSearchEngine:
 
         return pos_vec, pos_phrase, pos_tokens, neg_tokens
 
-    def _build_image_views(
-        self, img: Image.Image, include_flip: bool = False
-    ) -> Tuple[List[Image.Image], List[float]]:
-        """Generate aspect-preserving global + smart crop views for stronger CLIP features."""
+    def _build_named_views(
+        self,
+        img: Image.Image,
+        num_views: Optional[int] = None,
+        include_flip: bool = False,
+    ) -> List[Tuple[str, float, Image.Image]]:
+        """Generate named global + regional crop views with weights."""
+        target_views = int(num_views if num_views is not None else getattr(self, "num_views", 4))
         w, h = img.size
         max_side = min(max(w, h, 1), 512)
         min_side = min(max(min(w, h), 1), 512)
@@ -165,44 +252,76 @@ class ImageSearchEngine:
             method=Image.Resampling.BICUBIC,
             color=(128, 128, 128),
         )
-        center_view = ImageOps.fit(
-            img,
-            (min_side, min_side),
-            method=Image.Resampling.BICUBIC,
-            centering=(0.5, 0.5),
-        )
-
-        views = [global_view, center_view]
-        weights = [0.55, 0.30]
-
-        ratio = max(w, h) / max(1, min(w, h))
-        if ratio > 1.25:
-            if w >= h:
-                views.append(
-                    ImageOps.fit(img, (min_side, min_side), method=Image.Resampling.BICUBIC, centering=(0.0, 0.5))
-                )
-                views.append(
-                    ImageOps.fit(img, (min_side, min_side), method=Image.Resampling.BICUBIC, centering=(1.0, 0.5))
-                )
+        if target_views <= 1:
+            views: List[Tuple[str, float, Image.Image]] = [("global", 1.0, global_view)]
+        else:
+            center_view = ImageOps.fit(
+                img,
+                (min_side, min_side),
+                method=Image.Resampling.BICUBIC,
+                centering=(0.5, 0.5),
+            )
+            if target_views == 2:
+                views = [("global", 0.65, global_view), ("center", 0.35, center_view)]
             else:
-                views.append(
-                    ImageOps.fit(img, (min_side, min_side), method=Image.Resampling.BICUBIC, centering=(0.5, 0.0))
-                )
-                views.append(
-                    ImageOps.fit(img, (min_side, min_side), method=Image.Resampling.BICUBIC, centering=(0.5, 1.0))
-                )
-            weights.extend([0.15, 0.15])
+                views = [("global", 0.55, global_view), ("center", 0.30, center_view)]
+                ratio = max(w, h) / max(1, min(w, h))
+                if ratio > 1.25:
+                    if w >= h:
+                        views.append(
+                            (
+                                "left",
+                                0.15,
+                                ImageOps.fit(
+                                    img, (min_side, min_side), method=Image.Resampling.BICUBIC, centering=(0.0, 0.5)
+                                ),
+                            )
+                        )
+                        views.append(
+                            (
+                                "right",
+                                0.15,
+                                ImageOps.fit(
+                                    img, (min_side, min_side), method=Image.Resampling.BICUBIC, centering=(1.0, 0.5)
+                                ),
+                            )
+                        )
+                    else:
+                        views.append(
+                            (
+                                "top",
+                                0.15,
+                                ImageOps.fit(
+                                    img, (min_side, min_side), method=Image.Resampling.BICUBIC, centering=(0.5, 0.0)
+                                ),
+                            )
+                        )
+                        views.append(
+                            (
+                                "bottom",
+                                0.15,
+                                ImageOps.fit(
+                                    img, (min_side, min_side), method=Image.Resampling.BICUBIC, centering=(0.5, 1.0)
+                                ),
+                            )
+                        )
 
         if include_flip:
-            views.append(ImageOps.mirror(global_view))
-            weights.append(0.25)
+            views.append(("flip", 0.25, ImageOps.mirror(global_view)))
 
-        return views, weights
+        return views
+
+    def _build_image_views(
+        self, img: Image.Image, include_flip: bool = False
+    ) -> Tuple[List[Image.Image], List[float]]:
+        """Backward-compatible wrapper returning (images, weights)."""
+        named = self._build_named_views(img, num_views=4, include_flip=include_flip)
+        return [im for _, _, im in named], [w for _, w, _ in named]
 
     def _encode_images_multiview(
         self, images: List[Image.Image], include_flip: bool = False
     ) -> np.ndarray:
-        """Batch-encode multi-view embeddings and L2-normalize each image representation."""
+        """Batch-encode multi-view pooled embeddings (used for reverse-search queries)."""
         all_views: List[Image.Image] = []
         slices: List[Tuple[int, int, List[float]]] = []
         for img in images:
@@ -220,129 +339,267 @@ class ImageSearchEngine:
         return np.vstack(pooled)
 
     def _extract_exif_year(self, img: Image.Image) -> str:
-        """Extract the capture year from EXIF metadata, prioritizing DateTimeOriginal."""
+        return extract_exif_year(img)
+
+    def _delete_vectors_for_media(self, media_ids: List[str]) -> None:
+        if not media_ids:
+            return
+        for mid in media_ids:
+            try:
+                self.collection.delete(where={"media_id": mid})
+            except Exception:
+                pass
+        # Also remove any legacy IDs keyed by exact media_id
         try:
-            exif = img.getexif()
-            if not exif:
-                return ""
-
-            tag_map = {}
-            for tag_id, value in exif.items():
-                tag = ExifTags.TAGS.get(tag_id, tag_id)
-                tag_map[tag] = value
-
-            for key in ("DateTimeOriginal", "DateTimeDigitized", "DateTime"):
-                value = tag_map.get(key)
-                if isinstance(value, str) and len(value) >= 4 and value[:4].isdigit():
-                    return value[:4]
+            self.collection.delete(ids=media_ids)
         except Exception:
             pass
-        return ""
 
     def clear_database(self) -> int:
-        """Delete and recreate the ChromaDB collection, returning previous record count."""
-        previous = self.collection.count()
-        self.chroma_client.delete_collection(name="images_collection")
+        """Delete and recreate the active versioned collection and SQLite registry/FTS5."""
+        store = getattr(self, "store", None)
+        previous = store.count() if store is not None else self.collection.count()
+        self.chroma_client.delete_collection(name=self.collection.name)
         self.collection = self.chroma_client.get_or_create_collection(
-            name="images_collection",
-            metadata={"hnsw:space": "cosine"},
+            name=self.collection.name,
+            metadata=self._get_spec().to_metadata(),
         )
+        if store is not None:
+            store.clear_all(clear_ocr_cache=False)
         self.indexing_count = 0
         self.indexing_total = 0
         self.indexing_failed = 0
+        self.indexing_skipped = 0
+        self.indexing_deleted = 0
         return previous
 
     def get_indexed_folders(self) -> List[Dict[str, Any]]:
-        """Summarize indexed parent directories and image counts."""
+        """Summarize indexed parent directories and unique media counts."""
+        store = getattr(self, "store", None)
+        if store is not None:
+            return store.get_indexed_folders()
         if self.collection.count() == 0:
             return []
         data = self.collection.get(include=["metadatas"])
         counts: Counter[str] = Counter()
+        seen: Set[str] = set()
         for meta in data.get("metadatas") or []:
             raw_path = (meta or {}).get("path")
-            if raw_path:
+            mid = (meta or {}).get("media_id") or raw_path
+            if raw_path and mid not in seen:
+                seen.add(mid)
                 counts[str(Path(raw_path).parent)] += 1
         return [
             {"folder": folder, "count": count}
             for folder, count in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0].lower()))
         ]
 
+    def check_consistency(self) -> Dict[str, Any]:
+        """Run consistency check across registry, FTS5 index, and vector collection."""
+        data = self.collection.get(include=["metadatas"])
+        vector_media_ids: Set[str] = set()
+        for item_id, meta in zip(data.get("ids") or [], data.get("metadatas") or []):
+            mid = (meta or {}).get("media_id")
+            vector_media_ids.add(str(mid) if mid else str(item_id).split("::", 1)[0])
+        return self.store.check_consistency(vector_media_ids)
+
+    def list_legacy_collections(self) -> List[str]:
+        """List any pre-existing legacy collections left untouched during migration."""
+        names = [c.name if hasattr(c, "name") else str(c) for c in self.chroma_client.list_collections()]
+        return [n for n in names if n == LEGACY_COLLECTION_NAME or n != self.collection.name]
+
     def index_directory(
-        self, directory_path: str, skip_ocr: bool = False, replace_existing: bool = False
+        self,
+        directory_path: str,
+        skip_ocr: bool = False,
+        replace_existing: bool = False,
     ) -> Tuple[int, int]:
         """
-        Scan a directory for images, generate multi-view CLIP embeddings, extract EXIF/OCR,
-        and upsert into ChromaDB. Returns (processed_count, failed_count).
+        Incrementally scan a directory, storing independent global/regional view embeddings,
+        persistent registry metadata, independent OCR cache, and FTS5 index entries.
+        Returns (processed_count, failed_count).
         """
+        self._cancel_event.clear()
+        self.last_cancelled = False
+        spec = self._get_spec()
+
         if replace_existing:
             self.clear_database()
 
         raw_paths: List[str] = []
 
-        def _on_walk_error(err):
+        def _on_walk_error(err: Exception) -> None:
             print(f"Skipping unreadable path during scan: {err}")
 
         for root, _, files in os.walk(directory_path, onerror=_on_walk_error):
             for file in files:
-                ext = os.path.splitext(file)[1].lower()
-                if ext in SUPPORTED_EXTENSIONS:
+                if os.path.splitext(file)[1].lower() in SUPPORTED_EXTENSIONS:
                     raw_paths.append(os.path.join(root, file))
 
-        print(f"Found {len(raw_paths)} potential images. Indexing to DB...")
+        plan = self.store.plan_incremental_sync(
+            directory=directory_path,
+            discovered_paths=raw_paths,
+            model_id=spec.model_id,
+            model_revision=spec.revision,
+            preprocessing_version=spec.preprocessing_version,
+            view_count=self.num_views,
+            skip_ocr=skip_ocr,
+            detect_deletions=not replace_existing,
+        )
 
-        self.indexing_total = len(raw_paths)
+        run_id = self.store.start_run(str(Path(directory_path).resolve()), spec.model_id)
+        progress = PipelineProgress(
+            phase="planning",
+            total=len(plan.to_index),
+            skipped=len(plan.unchanged),
+            deleted=len(plan.deleted_ids),
+            started_at=time.perf_counter(),
+        )
+        self.indexing_total = len(plan.to_index)
         self.indexing_count = 0
         self.indexing_failed = 0
-        batch_size = 32
+        self.indexing_skipped = len(plan.unchanged)
+        self.indexing_deleted = len(plan.deleted_ids)
 
-        for i in range(0, len(raw_paths), batch_size):
-            batch_paths = raw_paths[i : i + batch_size]
+        if plan.deleted_ids:
+            self._delete_vectors_for_media(plan.deleted_ids)
+            self.store.delete_media(plan.deleted_ids)
 
-            valid_images: List[Image.Image] = []
-            valid_paths: List[str] = []
-            valid_metadatas: List[Dict[str, Any]] = []
+        def _prepare(path: str) -> PreparedItem:
+            canon = str(Path(path).resolve())
+            st = os.stat(canon)
+            content_hash = compute_content_hash(canon)
+            media_id = stable_media_id(canon)
+            with Image.open(canon) as raw_img:
+                year = extract_exif_year(raw_img)
+                img = ImageOps.exif_transpose(raw_img).convert("RGB")
+                img.load()
+            w, h = img.size
+            views = self._build_named_views(img, num_views=self.num_views, include_flip=False)
+            return PreparedItem(
+                canonical_path=canon,
+                media_id=media_id,
+                file_size=int(st.st_size),
+                mtime_ns=int(st.st_mtime_ns),
+                content_hash=content_hash,
+                width=int(w),
+                height=int(h),
+                aspect_ratio=round(w / max(1, h), 3),
+                year=year,
+                views=views,
+            )
 
-            for img_path in batch_paths:
-                try:
-                    with Image.open(img_path) as raw_img:
-                        year = self._extract_exif_year(raw_img)
-                        img = ImageOps.exif_transpose(raw_img).convert("RGB")
-                        img.load()
+        def _ocr(canon_path: str, content_hash: str) -> Tuple[str, str]:
+            cached = self.store.get_ocr_cache(content_hash)
+            if cached is not None:
+                return cached, "done"
+            text = self.ocr_service.extract_text(canon_path)
+            self.store.set_ocr_cache(content_hash, text)
+            return text, "done"
 
-                    width, height = img.size
-                    text = ""
-                    if not skip_ocr:
-                        text = self.ocr_service.extract_text(img_path)
+        def _embed_and_store(batch_items: List[PreparedItem], wait_ocr) -> None:
+            flat_images: List[Image.Image] = []
+            view_records: List[Tuple[PreparedItem, str, float]] = []
+            for item in batch_items:
+                for view_name, weight, view_img in item.views:
+                    flat_images.append(view_img)
+                    view_records.append((item, view_name, weight))
 
-                    valid_images.append(img)
-                    valid_paths.append(img_path)
-                    valid_metadatas.append(
-                        {
-                            "path": img_path,
-                            "ocr_text": text,
-                            "year": year,
-                            "width": int(width),
-                            "height": int(height),
-                            "aspect_ratio": round(width / max(1, height), 3),
-                        }
-                    )
-                    self.indexing_count += 1
-                except Exception as e:
-                    self.indexing_failed += 1
-                    print(f"Error loading {img_path}: {e}")
+            embeddings = self._encode_batch(flat_images)
+            wait_ocr()
 
-            if valid_images:
-                embeddings = self._encode_images_multiview(valid_images)
-                self.collection.upsert(
-                    ids=valid_paths,
-                    embeddings=embeddings.tolist(),
-                    metadatas=valid_metadatas,
+            # Remove stale views for re-indexed media IDs so view counts never drift
+            self._delete_vectors_for_media([item.media_id for item in batch_items])
+
+            ids: List[str] = []
+            metadatas: List[Dict[str, Any]] = []
+            for (item, view_name, weight), emb in zip(view_records, embeddings):
+                ids.append(f"{item.media_id}::{view_name}")
+                metadatas.append(
+                    {
+                        "media_id": item.media_id,
+                        "view_type": view_name,
+                        "view_weight": float(weight),
+                        "path": item.canonical_path,
+                        "year": item.year,
+                        "aspect_ratio": float(item.aspect_ratio),
+                        "model_id": spec.model_id,
+                        "model_revision": spec.revision,
+                        "preprocessing_version": str(spec.preprocessing_version),
+                        "embedding_dim": int(spec.dimension),
+                    }
                 )
 
-        processed = self.indexing_count
-        failed = self.indexing_failed
-        print(f"Indexing complete. Processed {processed} files ({failed} failed).")
-        return processed, failed
+            self.collection.upsert(
+                ids=ids,
+                embeddings=embeddings.tolist(),
+                metadatas=metadatas,
+            )
+
+            for item in batch_items:
+                self.store.upsert_media(
+                    media_id=item.media_id,
+                    canonical_path=item.canonical_path,
+                    file_size=item.file_size,
+                    mtime_ns=item.mtime_ns,
+                    content_hash=item.content_hash,
+                    width=item.width,
+                    height=item.height,
+                    aspect_ratio=item.aspect_ratio,
+                    year=item.year,
+                    model_id=spec.model_id,
+                    model_revision=spec.revision,
+                    preprocessing_version=spec.preprocessing_version,
+                    embedding_dim=spec.dimension,
+                    view_count=self.num_views,
+                    ocr_text=item.ocr_text,
+                    ocr_status=item.ocr_status if not skip_ocr else "skipped",
+                    index_status="indexed",
+                )
+
+            self.indexing_count += len(batch_items)
+
+        batch_size = choose_batch_size(view_count=self.num_views, has_cuda=_has_cuda())
+        try:
+            run_prefetched_pipeline(
+                plan.to_index,
+                batch_size=batch_size,
+                queue_size=2,
+                decode_workers=min(4, os.cpu_count() or 2),
+                ocr_workers=min(2, os.cpu_count() or 2),
+                skip_ocr=skip_ocr,
+                prepare_fn=_prepare,
+                ocr_fn=_ocr,
+                embed_and_store_fn=_embed_and_store,
+                cancel_event=self._cancel_event,
+                progress=progress,
+            )
+            progress.finished_at = time.perf_counter()
+            self.indexing_failed = progress.failed
+            self.last_throughput = progress.throughput_img_per_s
+            self.last_cancelled = progress.cancelled
+            status = "cancelled" if progress.cancelled else "completed"
+            self.store.finish_run(
+                run_id,
+                status=status,
+                processed=progress.processed,
+                skipped=progress.skipped,
+                failed=progress.failed,
+                deleted=progress.deleted,
+            )
+        except Exception:
+            progress.finished_at = time.perf_counter()
+            self.store.finish_run(
+                run_id,
+                status="failed",
+                processed=progress.processed,
+                skipped=progress.skipped,
+                failed=progress.failed,
+                deleted=progress.deleted,
+            )
+            raise
+
+        return progress.processed, progress.failed
 
     def _matching_ids_for_folder(
         self, folder_filter: str, where_clause: Optional[Dict[str, Any]]
@@ -364,46 +621,160 @@ class ImageSearchEngine:
                 matching_ids.append(item_id)
         return matching_ids
 
-    def _query_collection(
+    def _query_views(
         self,
-        query_embedding: np.ndarray,
-        top_k: int,
+        query_vec: np.ndarray,
+        candidate_views_k: int,
         year_filter: str,
-        folder_filter: str = "",
-    ) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]], Optional[List[str]]]:
-        """Run a ChromaDB vector query safely with n_results clamped to available items."""
+        folder_filter: str,
+        excluded_media_ids: Set[str],
+    ) -> List[Dict[str, Any]]:
+        """Retrieve vector candidates across views and aggregate/deduplicate at media level."""
         total = self.collection.count()
         if total == 0:
-            return {"ids": [[]], "distances": [[]], "metadatas": [[]]}, None, None
+            return []
 
         clean_year = year_filter.strip() if year_filter else ""
-        where_clause = {"year": clean_year} if clean_year else None
+        where_clause: Optional[Dict[str, Any]] = {"year": clean_year} if clean_year else None
         clean_folder = folder_filter.strip() if folder_filter else ""
 
-        n_results = min(max(1, top_k), total)
-        matching_ids = None
-        if clean_folder:
-            matching_ids = self._matching_ids_for_folder(clean_folder, where_clause)
-            if not matching_ids:
-                return {"ids": [[]], "distances": [[]], "metadatas": [[]]}, where_clause, []
-            n_results = min(n_results, len(matching_ids))
-        elif where_clause:
-            # Clamp to matching records so HNSW doesn't error when filtered subset < top_k
+        store = getattr(self, "store", None)
+        eligible_media_ids: Optional[List[str]] = None
+        if store is not None and (clean_folder or clean_year):
+            eligible_media_ids = store.get_eligible_media_ids(clean_year, clean_folder)
+            if not eligible_media_ids:
+                return []
+            if len(eligible_media_ids) == 1:
+                where_clause = {"media_id": eligible_media_ids[0]}
+            else:
+                where_clause = {"media_id": {"$in": eligible_media_ids}}
+        elif clean_folder:
+            folder_ids = self._matching_ids_for_folder(clean_folder, where_clause)
+            if not folder_ids:
+                return []
+            query_kwargs = {
+                "query_embeddings": [query_vec.tolist()],
+                "n_results": min(candidate_views_k, len(folder_ids)),
+                "ids": folder_ids,
+                "include": ["metadatas", "distances"],
+            }
+            raw = self.collection.query(**query_kwargs)
+            return self._aggregate_views(raw, excluded_media_ids)
+
+        n_results = min(max(1, candidate_views_k), total)
+        if eligible_media_ids is not None:
+            n_results = min(total, max(1, min(candidate_views_k, len(eligible_media_ids) * max(1, getattr(self, "num_views", 2)))))
+        elif where_clause is not None:
             matched = self.collection.get(where=where_clause, include=[])
-            matched_count = len(matched.get("ids", []))
+            matched_count = len(matched.get("ids") or [])
             if matched_count == 0:
-                return {"ids": [[]], "distances": [[]], "metadatas": [[]]}, where_clause, None
+                return []
             n_results = min(n_results, matched_count)
 
-        query_kwargs: Dict[str, Any] = {
-            "query_embeddings": [query_embedding.tolist()],
-            "n_results": n_results,
-            "where": where_clause,
-        }
-        if matching_ids is not None:
-            query_kwargs["ids"] = matching_ids
+        raw = self.collection.query(
+            query_embeddings=[query_vec.tolist()],
+            n_results=n_results,
+            where=where_clause,
+            include=["metadatas", "distances"],
+        )
+        return self._aggregate_views(raw, excluded_media_ids)
 
-        return self.collection.query(**query_kwargs), where_clause, matching_ids
+    def _aggregate_views(
+        self, raw: Dict[str, Any], excluded_media_ids: Set[str]
+    ) -> List[Dict[str, Any]]:
+        ids_list = raw.get("ids") or []
+        if not ids_list or not ids_list[0]:
+            return []
+
+        agg_mode = getattr(self, "view_aggregation", "max")
+        grouped: Dict[str, Dict[str, Any]] = {}
+
+        for i in range(len(ids_list[0])):
+            meta = raw["metadatas"][0][i] or {}
+            media_id = str(meta.get("media_id") or meta.get("path") or ids_list[0][i])
+            if media_id in excluded_media_ids:
+                continue
+            sim = max(0.0, 1.0 - float(raw["distances"][0][i]))
+            weight = float(meta.get("view_weight") or 1.0)
+            entry = grouped.get(media_id)
+            if entry is None:
+                grouped[media_id] = {
+                    "media_id": media_id,
+                    "path": meta.get("path", ""),
+                    "year": meta.get("year", ""),
+                    "aspect_ratio": meta.get("aspect_ratio"),
+                    "ocr_text": meta.get("ocr_text", "") or "",
+                    "max_sim": sim,
+                    "weighted_sum": sim * weight,
+                    "weight_total": weight,
+                    "best_view": meta.get("view_type", "global"),
+                    "view_hits": 1,
+                }
+            else:
+                if sim > entry["max_sim"]:
+                    entry["max_sim"] = sim
+                    entry["best_view"] = meta.get("view_type", "global")
+                entry["weighted_sum"] += sim * weight
+                entry["weight_total"] += weight
+                entry["view_hits"] += 1
+
+        results: List[Dict[str, Any]] = []
+        for entry in grouped.values():
+            if agg_mode == "weighted" and entry["weight_total"] > 0:
+                score = entry["weighted_sum"] / entry["weight_total"]
+            else:
+                score = entry["max_sim"]
+            entry["vector_sim"] = float(score)
+            results.append(entry)
+
+        results.sort(key=lambda x: x["vector_sim"], reverse=True)
+        return results
+
+    def _rerank_candidates(
+        self,
+        candidates: List[Dict[str, Any]],
+        query_vec: np.ndarray,
+        query_aspect: Optional[float] = None,
+        limit: int = 40,
+    ) -> List[Dict[str, Any]]:
+        """Optional second-stage exact multi-view visual reranker over top 30-50 candidates."""
+        head = candidates[:limit]
+        tail = candidates[limit:]
+        if not head:
+            return candidates
+
+        media_ids = [c["media_id"] for c in head]
+        fetched = self.collection.get(
+            where={"media_id": {"$in": media_ids}} if len(media_ids) > 1 else {"media_id": media_ids[0]},
+            include=["embeddings", "metadatas"],
+        )
+        embs = fetched.get("embeddings")
+        metas = fetched.get("metadatas") or []
+        per_media_sims: Dict[str, List[float]] = {}
+        if embs is not None:
+            for meta, emb in zip(metas, embs):
+                if not meta:
+                    continue
+                mid = str(meta.get("media_id") or "")
+                vec = np.asarray(emb, dtype=np.float32)
+                if vec.shape == query_vec.shape:
+                    sim = float(np.dot(query_vec, _l2_normalize(vec)))
+                    per_media_sims.setdefault(mid, []).append(max(0.0, sim))
+
+        for item in head:
+            sims = per_media_sims.get(item["media_id"])
+            if sims:
+                # Blend max view similarity with mean view agreement for higher top-rank precision
+                exact_score = 0.7 * max(sims) + 0.3 * float(np.mean(sims))
+                item["rerank_sim"] = exact_score
+            else:
+                item["rerank_sim"] = item.get("vector_sim", 0.0)
+            if query_aspect and isinstance(item.get("aspect_ratio"), (int, float)) and item["aspect_ratio"] > 0:
+                diff = abs(math.log(max(query_aspect, 1e-3) / max(float(item["aspect_ratio"]), 1e-3)))
+                item["rerank_sim"] += max(0.0, 0.03 * (1.0 - min(1.0, diff / 0.7)))
+
+        head.sort(key=lambda x: (x["rerank_sim"], x["score"]), reverse=True)
+        return head + tail
 
     def _lexical_scores(
         self,
@@ -413,19 +784,20 @@ class ImageSearchEngine:
         meta: Dict[str, Any],
         folder_filter: str = "",
     ) -> Tuple[float, float, float]:
-        """Compute normalized OCR match, filename/path match, and negation penalty."""
+        """Compute normalized OCR match, filename/path match, and negation penalty (legacy helper)."""
         ocr_text = meta.get("ocr_text", "") or ""
         path_str = meta.get("path", "") or ""
         phrase_lower = pos_phrase.lower()
 
-        # 1. OCR score
         ocr_score = 0.0
         ocr_lower = ocr_text.lower()
         ocr_token_list = _tokenize(ocr_text, drop_stopwords=False)
         ocr_tokens = set(ocr_token_list)
         ocr_norm_phrase = " ".join(ocr_token_list)
         query_norm_phrase = " ".join(_tokenize(pos_phrase, drop_stopwords=False))
-        if pos_phrase and (phrase_lower in ocr_lower or (query_norm_phrase and query_norm_phrase in ocr_norm_phrase)):
+        if pos_phrase and (
+            phrase_lower in ocr_lower or (query_norm_phrase and query_norm_phrase in ocr_norm_phrase)
+        ):
             ocr_score = 1.0
         elif pos_tokens and ocr_tokens:
             hits = sum(1 for tok in pos_tokens if tok in ocr_tokens)
@@ -434,21 +806,21 @@ class ImageSearchEngine:
                 length_damp = 1.0 / (1.0 + 0.15 * max(0.0, math.log1p(len(ocr_tokens)) - 3.0))
                 ocr_score = min(0.85, coverage * length_damp)
 
-        # 2. Filename / parent folder score
         path_score = 0.0
         path_obj = Path(path_str) if path_str else None
         stem_token_list = _tokenize(path_obj.stem, drop_stopwords=False) if path_obj else []
         stem_tokens = set(stem_token_list)
         parent_name = path_obj.parent.name if path_obj else ""
-        # Don't boost parent folder name if user already filtered to that exact folder
         if folder_filter and Path(folder_filter).name.lower() == parent_name.lower():
-            parent_tokens: set[str] = set()
+            parent_tokens: Set[str] = set()
         else:
             parent_tokens = set(_tokenize(parent_name, drop_stopwords=False))
 
         stem_lower = path_obj.stem.lower() if path_obj else ""
         stem_norm_phrase = " ".join(stem_token_list)
-        if pos_phrase and stem_lower and (phrase_lower in stem_lower or (query_norm_phrase and query_norm_phrase in stem_norm_phrase)):
+        if pos_phrase and stem_lower and (
+            phrase_lower in stem_lower or (query_norm_phrase and query_norm_phrase in stem_norm_phrase)
+        ):
             path_score = 1.0
         elif pos_tokens:
             stem_hits = sum(1 for tok in pos_tokens if tok in stem_tokens)
@@ -457,7 +829,6 @@ class ImageSearchEngine:
             if weighted_hits > 0:
                 path_score = min(0.9, weighted_hits / len(pos_tokens))
 
-        # 3. Negation penalty
         neg_penalty = 0.0
         if neg_tokens:
             combined_tokens = ocr_tokens | stem_tokens | parent_tokens
@@ -466,166 +837,181 @@ class ImageSearchEngine:
 
         return ocr_score, path_score, neg_penalty
 
-    def _inject_lexical_candidates(
+    def _legacy_hybrid_search(
         self,
         query_vec: np.ndarray,
         pos_phrase: str,
         pos_tokens: List[str],
         neg_tokens: List[str],
-        existing_ids: set[str],
-        where_clause: Optional[Dict[str, Any]],
-        matching_ids: Optional[List[str]],
+        top_k: int,
+        year_filter: str,
         folder_filter: str,
-        limit: int = 40,
-    ) -> List[Tuple[str, float, Dict[str, Any]]]:
-        """Surface strong OCR/filename matches even if outside initial vector candidate set."""
-        if not pos_tokens and not pos_phrase:
-            return []
-
-        get_kwargs: Dict[str, Any] = {"include": ["metadatas"]}
-        if matching_ids is not None:
-            if not matching_ids:
-                return []
-            get_kwargs["ids"] = matching_ids
-        elif where_clause is not None:
-            get_kwargs["where"] = where_clause
-
-        eligible = self.collection.get(**get_kwargs)
-        cand_scores: List[Tuple[float, str, Dict[str, Any]]] = []
-        for item_id, meta in zip(eligible.get("ids") or [], eligible.get("metadatas") or []):
-            if item_id in existing_ids or not meta:
-                continue
-            ocr_score, path_score, neg_penalty = self._lexical_scores(
-                pos_phrase, pos_tokens, neg_tokens, meta, folder_filter
-            )
-            lex = 0.18 * ocr_score + 0.14 * path_score - neg_penalty
-            if lex > 0.02:
-                cand_scores.append((lex, item_id, meta))
-
-        if not cand_scores:
-            return []
-
-        cand_scores.sort(key=lambda item: item[0], reverse=True)
-        top_lexical = cand_scores[:limit]
-        fetch_ids = [item_id for _, item_id, _ in top_lexical]
-        fetched = self.collection.get(ids=fetch_ids, include=["embeddings", "metadatas"])
-
-        injected: List[Tuple[str, float, Dict[str, Any]]] = []
-        fetched_embeddings = fetched.get("embeddings")
-        for idx, (item_id, meta) in enumerate(
-            zip(fetched.get("ids") or [], fetched.get("metadatas") or [])
-        ):
-            raw_sim = 0.0
-            if fetched_embeddings is not None and idx < len(fetched_embeddings):
-                emb = np.asarray(fetched_embeddings[idx], dtype=np.float32)
-                if emb.shape == query_vec.shape:
-                    raw_sim = float(np.dot(query_vec, _l2_normalize(emb)))
-            injected.append((item_id, raw_sim, meta))
-        return injected
-
-    def _format_results(
-        self,
-        results: Dict[str, Any],
-        pos_phrase: str = "",
-        pos_tokens: Optional[List[str]] = None,
-        neg_tokens: Optional[List[str]] = None,
-        folder_filter: str = "",
-        extra_candidates: Optional[List[Tuple[str, float, Dict[str, Any]]]] = None,
-        query_aspect: Optional[float] = None,
-        top_k: Optional[int] = None,
     ) -> List[Dict[str, Any]]:
-        candidates: List[Tuple[str, float, Dict[str, Any]]] = []
-        ids = results.get("ids") or []
-        if ids and ids[0]:
-            for i in range(len(ids[0])):
-                # ChromaDB cosine distance is (1 - cosine_similarity).
-                raw_sim = 1.0 - float(results["distances"][0][i])
-                meta = results["metadatas"][0][i]
-                candidates.append((ids[0][i], raw_sim, meta))
-
-        if extra_candidates:
-            seen = {cid for cid, _, _ in candidates}
-            for cid, raw_sim, meta in extra_candidates:
-                if cid not in seen:
-                    candidates.append((cid, raw_sim, meta))
-                    seen.add(cid)
-
-        pos_tokens = pos_tokens or []
-        neg_tokens = neg_tokens or []
+        """Fallback path only for tests instantiating ImageSearchEngine without MediaStore."""
+        vec_cands = self._query_views(
+            query_vec, max(top_k * 5, 80), year_filter, folder_filter, set()
+        )
         output: List[Dict[str, Any]] = []
-
-        for _, raw_sim, meta in candidates:
-            visual_sim = max(0.0, raw_sim)
-            ocr_text = meta.get("ocr_text", "") or ""
+        for entry in vec_cands:
+            ocr_score, path_score, neg_penalty = self._lexical_scores(
+                pos_phrase, pos_tokens, neg_tokens, entry, folder_filter
+            )
             reasons = ["Visual"]
-
-            if pos_phrase or pos_tokens or neg_tokens:
-                ocr_score, path_score, neg_penalty = self._lexical_scores(
-                    pos_phrase, pos_tokens, neg_tokens, meta, folder_filter
-                )
-                if ocr_score > 0.0:
-                    reasons.append("OCR")
-                if path_score > 0.0:
-                    reasons.append("Filename")
-                score = visual_sim + 0.18 * ocr_score + 0.14 * path_score - neg_penalty
-            else:
-                aspect_bonus = 0.0
-                stored_ratio = meta.get("aspect_ratio")
-                if query_aspect and isinstance(stored_ratio, (int, float)) and stored_ratio > 0:
-                    diff = abs(math.log(max(query_aspect, 1e-3) / max(float(stored_ratio), 1e-3)))
-                    aspect_bonus = max(0.0, 0.04 * (1.0 - min(1.0, diff / 0.7)))
-                score = visual_sim + aspect_bonus
-
+            if ocr_score > 0:
+                reasons.append("OCR")
+            if path_score > 0:
+                reasons.append("Filename")
+            score = entry["vector_sim"] + 0.18 * ocr_score + 0.14 * path_score - neg_penalty
             output.append(
                 {
-                    "path": meta["path"],
+                    "path": entry["path"],
                     "score": float(max(0.0, min(1.0, score))),
-                    "ocr_text": ocr_text,
-                    "year": meta.get("year", ""),
+                    "ocr_text": entry.get("ocr_text", ""),
+                    "year": entry.get("year", ""),
                     "match_reasons": reasons,
                 }
             )
-
         output.sort(key=lambda x: x["score"], reverse=True)
-        if top_k is not None:
-            return output[:top_k]
-        return output
+        return output[:top_k]
 
     def search(
-        self, query: str, top_k: int = 5, year_filter: str = "", folder_filter: str = ""
+        self,
+        query: str,
+        top_k: int = 5,
+        year_filter: str = "",
+        folder_filter: str = "",
+        retrieval_mode: Optional[str] = None,
+        rerank: Optional[bool] = None,
     ) -> List[Dict[str, Any]]:
-        """Search indexed images using prompt-ensembled CLIP + hybrid OCR/filename reranking."""
+        """
+        Scalable hybrid retrieval: independent ChromaDB multi-view vector search +
+        SQLite FTS5 BM25 lexical search fused with Reciprocal Rank Fusion (RRF).
+        """
         clean_query = query.strip()
         if not clean_query or self.collection.count() == 0:
             return []
 
         query_vec, pos_phrase, pos_tokens, neg_tokens = self._encode_text_query(clean_query)
-        candidate_k = max(top_k * 5, 80)
-        results, where_clause, matching_ids = self._query_collection(
-            query_vec, candidate_k, year_filter, folder_filter
-        )
+        store = getattr(self, "store", None)
+        if store is None:
+            return self._legacy_hybrid_search(
+                query_vec, pos_phrase, pos_tokens, neg_tokens, top_k, year_filter, folder_filter
+            )
 
-        existing_ids = set(results["ids"][0]) if results.get("ids") and results["ids"][0] else set()
-        extra = self._inject_lexical_candidates(
+        mode = (retrieval_mode or getattr(self, "retrieval_mode", "rrf")).strip().lower()
+        do_rerank = getattr(self, "default_rerank", False) if rerank is None else bool(rerank)
+        rrf_k = int(getattr(self, "rrf_k", 60))
+
+        # Exclude negated terms via SQLite FTS5 (no full-collection metadata scan)
+        excluded_ids = store.get_excluded_media_ids(neg_tokens) if neg_tokens else set()
+
+        # 1a. Independent vector candidate retrieval (across views, aggregated per media_id)
+        num_views = max(1, int(getattr(self, "num_views", 2)))
+        vec_cands = self._query_views(
             query_vec=query_vec,
-            pos_phrase=pos_phrase,
-            pos_tokens=pos_tokens,
-            neg_tokens=neg_tokens,
-            existing_ids=existing_ids,
-            where_clause=where_clause,
-            matching_ids=matching_ids,
+            candidate_views_k=max(top_k * num_views * 4, 80),
+            year_filter=year_filter,
             folder_filter=folder_filter,
+            excluded_media_ids=excluded_ids,
         )
 
-        return self._format_results(
-            results,
-            pos_phrase=pos_phrase,
-            pos_tokens=pos_tokens,
-            neg_tokens=neg_tokens,
-            folder_filter=folder_filter,
-            extra_candidates=extra,
-            top_k=top_k,
-        )
+        # 1b. Independent SQLite FTS5 BM25 lexical candidate retrieval
+        lex_cands: List[Dict[str, Any]] = []
+        if mode != "vector" and pos_tokens:
+            lex_cands = store.search_fts(
+                pos_tokens=pos_tokens,
+                neg_tokens=neg_tokens,
+                year_filter=year_filter,
+                folder_filter=folder_filter,
+                limit=max(top_k * 3, 60),
+            )
+
+        vec_rank_map = {c["media_id"]: (idx + 1, c) for idx, c in enumerate(vec_cands)}
+        lex_rank_map = {c["media_id"]: (idx + 1, c) for idx, c in enumerate(lex_cands)}
+        all_ids = list(dict.fromkeys([*vec_rank_map.keys(), *lex_rank_map.keys()]))
+        if not all_ids:
+            return []
+
+        registry_meta = store.get_media_by_ids(all_ids)
+        w_vec, w_lex = 1.0, 0.85
+        max_rrf = (w_vec / (rrf_k + 1)) + (w_lex / (rrf_k + 1))
+
+        fused: List[Dict[str, Any]] = []
+        for mid in all_ids:
+            if mid in excluded_ids:
+                continue
+            v_info = vec_rank_map.get(mid)
+            l_info = lex_rank_map.get(mid)
+            rmeta = registry_meta.get(mid, {})
+            path_str = rmeta.get("canonical_path") or (v_info[1]["path"] if v_info else l_info[1]["path"])
+            ocr_text = rmeta.get("ocr_text") if mid in registry_meta else (l_info[1]["ocr_text"] if l_info else "")
+            year = rmeta.get("year", "") if mid in registry_meta else (v_info[1]["year"] if v_info else l_info[1]["year"])
+            aspect = rmeta.get("aspect_ratio") if mid in registry_meta else (v_info[1].get("aspect_ratio") if v_info else None)
+
+            reasons: List[str] = []
+            vec_rank = v_info[0] if v_info else None
+            lex_rank = l_info[0] if l_info else None
+            vec_sim = float(v_info[1]["vector_sim"]) if v_info else 0.0
+            if v_info:
+                reasons.append("Visual")
+            if l_info:
+                stem_toks = set(_tokenize(Path(path_str).stem, drop_stopwords=False))
+                if any(t in stem_toks for t in pos_tokens):
+                    reasons.append("Filename")
+                if ocr_text and any(t in set(_tokenize(ocr_text, drop_stopwords=False)) for t in pos_tokens):
+                    reasons.append("OCR")
+                if len(reasons) == (1 if v_info else 0):
+                    reasons.append("Text")
+
+            if mode == "vector":
+                score = max(0.0, min(1.0, vec_sim))
+            elif mode == "weighted":
+                v_norm = 1.0 / (1.0 + 0.08 * (vec_rank - 1)) if vec_rank is not None else 0.0
+                l_norm = 1.0 / (1.0 + 0.08 * (lex_rank - 1)) if lex_rank is not None else 0.0
+                score = (w_vec * v_norm + w_lex * l_norm) / (w_vec + w_lex)
+            else:
+                rrf_val = 0.0
+                if vec_rank is not None:
+                    rrf_val += w_vec / (rrf_k + vec_rank)
+                if lex_rank is not None:
+                    rrf_val += w_lex / (rrf_k + lex_rank)
+                score = rrf_val / max_rrf
+
+            fused.append(
+                {
+                    "media_id": mid,
+                    "path": path_str,
+                    "score": float(max(0.0, min(1.0, score))),
+                    "ocr_text": ocr_text or "",
+                    "year": year or "",
+                    "aspect_ratio": aspect,
+                    "vector_sim": round(vec_sim, 4),
+                    "match_reasons": reasons,
+                    "score_details": {
+                        "fusion_mode": mode,
+                        "vector_rank": vec_rank,
+                        "lexical_rank": lex_rank,
+                        "vector_sim": round(vec_sim, 4),
+                        "best_view": v_info[1].get("best_view") if v_info else None,
+                    },
+                }
+            )
+
+        fused.sort(key=lambda x: x["score"], reverse=True)
+        if do_rerank:
+            fused = self._rerank_candidates(fused, query_vec=query_vec, limit=40)
+
+        return [
+            {
+                "path": item["path"],
+                "score": item["score"],
+                "ocr_text": item["ocr_text"],
+                "year": item["year"],
+                "match_reasons": item["match_reasons"],
+                "score_details": item["score_details"],
+            }
+            for item in fused[:top_k]
+        ]
 
     def search_by_image(
         self,
@@ -633,6 +1019,7 @@ class ImageSearchEngine:
         top_k: int = 5,
         year_filter: str = "",
         folder_filter: str = "",
+        rerank: Optional[bool] = None,
     ) -> List[Dict[str, Any]]:
         """Search for visually similar images using multi-view + flip TTA embeddings."""
         if self.collection.count() == 0:
@@ -641,6 +1028,41 @@ class ImageSearchEngine:
         w, h = image.size
         query_aspect = w / max(1, h)
         query_vec = self._encode_images_multiview([image], include_flip=True)[0]
-        candidate_k = max(top_k * 4, 60)
-        results, _, _ = self._query_collection(query_vec, candidate_k, year_filter, folder_filter)
-        return self._format_results(results, query_aspect=query_aspect, top_k=top_k)
+        num_views = max(1, int(getattr(self, "num_views", 2)))
+        cands = self._query_views(
+            query_vec=query_vec,
+            candidate_views_k=max(top_k * num_views * 4, 60),
+            year_filter=year_filter,
+            folder_filter=folder_filter,
+            excluded_media_ids=set(),
+        )
+
+        store = getattr(self, "store", None)
+        reg_meta = store.get_media_by_ids([c["media_id"] for c in cands]) if (store and cands) else {}
+        for item in cands:
+            rmeta = reg_meta.get(item["media_id"], {})
+            stored_ratio = rmeta.get("aspect_ratio") if rmeta else item.get("aspect_ratio")
+            aspect_bonus = 0.0
+            if query_aspect and isinstance(stored_ratio, (int, float)) and stored_ratio > 0:
+                diff = abs(math.log(max(query_aspect, 1e-3) / max(float(stored_ratio), 1e-3)))
+                aspect_bonus = max(0.0, 0.04 * (1.0 - min(1.0, diff / 0.7)))
+            item["score"] = float(max(0.0, min(1.0, item["vector_sim"] + aspect_bonus)))
+            item["path"] = rmeta.get("canonical_path") or item["path"]
+            item["ocr_text"] = rmeta.get("ocr_text") if rmeta else item.get("ocr_text", "")
+            item["year"] = rmeta.get("year", "") if rmeta else item.get("year", "")
+
+        cands.sort(key=lambda x: x["score"], reverse=True)
+        do_rerank = getattr(self, "default_rerank", False) if rerank is None else bool(rerank)
+        if do_rerank:
+            cands = self._rerank_candidates(cands, query_vec=query_vec, query_aspect=query_aspect, limit=40)
+
+        return [
+            {
+                "path": item["path"],
+                "score": item["score"],
+                "ocr_text": item.get("ocr_text", ""),
+                "year": item.get("year", ""),
+                "match_reasons": ["Visual"],
+            }
+            for item in cands[:top_k]
+        ]
