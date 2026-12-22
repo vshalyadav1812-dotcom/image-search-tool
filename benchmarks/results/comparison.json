@@ -1,0 +1,850 @@
+{
+  "mode": "suite",
+  "timestamp": "2026-12-22T21:39:59",
+  "results": [
+    {
+      "config": "clip_1view_vector_only",
+      "indexed_count": 60,
+      "failed_count": 0,
+      "index_time_s": 2.103,
+      "throughput_img_per_s": 28.53,
+      "p5": 0.76,
+      "p10": 0.56,
+      "r50": 1.0,
+      "mrr": 0.7833,
+      "ndcg10": 0.8438,
+      "latency_p50_ms": 31.67,
+      "latency_p95_ms": 50.1,
+      "ram_before_mb": 143.9,
+      "ram_after_mb": 1038.9,
+      "vram_mb": null,
+      "db_size_mb": 3.518,
+      "queries": [
+        {
+          "query": "sunny beach ocean",
+          "type": "visual",
+          "latency_ms": 43.02,
+          "p5": 1.0,
+          "p10": 0.8,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "green forest plant",
+          "type": "visual",
+          "latency_ms": 35.22,
+          "p5": 1.0,
+          "p10": 0.8,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "space nebula stars",
+          "type": "visual",
+          "latency_ms": 34.36,
+          "p5": 1.0,
+          "p10": 0.8,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "nebula -screenshot",
+          "type": "negation",
+          "latency_ms": 55.9,
+          "p5": 1.0,
+          "p10": 0.8,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "hubble",
+          "type": "filename",
+          "latency_ms": 28.08,
+          "p5": 0.6,
+          "p10": 0.4,
+          "r50": 1.0,
+          "mrr": 0.5,
+          "ndcg10": 0.6955762265703532
+        },
+        {
+          "query": "bee eater",
+          "type": "filename",
+          "latency_ms": 27.07,
+          "p5": 0.2,
+          "p10": 0.2,
+          "r50": 1.0,
+          "mrr": 0.5,
+          "ndcg10": 0.5912352048230277
+        },
+        {
+          "query": "kingfisher",
+          "type": "filename",
+          "latency_ms": 25.78,
+          "p5": 0.2,
+          "p10": 0.1,
+          "r50": 1.0,
+          "mrr": 0.3333333333333333,
+          "ndcg10": 0.5
+        },
+        {
+          "query": "invoice receipt vendor acme",
+          "type": "ocr",
+          "latency_ms": 34.69,
+          "p5": 1.0,
+          "p10": 0.6,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "instrument calibration",
+          "type": "ocr_dark",
+          "latency_ms": 28.98,
+          "p5": 1.0,
+          "p10": 0.6,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "red circle target",
+          "type": "regional",
+          "latency_ms": 28.66,
+          "p5": 0.6,
+          "p10": 0.5,
+          "r50": 1.0,
+          "mrr": 0.5,
+          "ndcg10": 0.6511099561635784
+        }
+      ]
+    },
+    {
+      "config": "clip_2view_max_vector",
+      "indexed_count": 60,
+      "failed_count": 0,
+      "index_time_s": 3.695,
+      "throughput_img_per_s": 16.24,
+      "p5": 0.76,
+      "p10": 0.56,
+      "r50": 1.0,
+      "mrr": 0.85,
+      "ndcg10": 0.8973,
+      "latency_p50_ms": 30.61,
+      "latency_p95_ms": 40.25,
+      "ram_before_mb": 1038.9,
+      "ram_after_mb": 1591.7,
+      "vram_mb": null,
+      "db_size_mb": 3.835,
+      "queries": [
+        {
+          "query": "sunny beach ocean",
+          "type": "visual",
+          "latency_ms": 29.51,
+          "p5": 1.0,
+          "p10": 0.8,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "green forest plant",
+          "type": "visual",
+          "latency_ms": 30.6,
+          "p5": 1.0,
+          "p10": 0.8,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "space nebula stars",
+          "type": "visual",
+          "latency_ms": 28.36,
+          "p5": 1.0,
+          "p10": 0.8,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "nebula -screenshot",
+          "type": "negation",
+          "latency_ms": 41.94,
+          "p5": 1.0,
+          "p10": 0.8,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "hubble",
+          "type": "filename",
+          "latency_ms": 30.63,
+          "p5": 0.4,
+          "p10": 0.4,
+          "r50": 1.0,
+          "mrr": 0.5,
+          "ndcg10": 0.6980646980039836
+        },
+        {
+          "query": "bee eater",
+          "type": "filename",
+          "latency_ms": 27.82,
+          "p5": 0.4,
+          "p10": 0.2,
+          "r50": 1.0,
+          "mrr": 0.5,
+          "ndcg10": 0.6240505200038378
+        },
+        {
+          "query": "kingfisher",
+          "type": "filename",
+          "latency_ms": 31.55,
+          "p5": 0.2,
+          "p10": 0.1,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "invoice receipt vendor acme",
+          "type": "ocr",
+          "latency_ms": 38.17,
+          "p5": 1.0,
+          "p10": 0.6,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "instrument calibration",
+          "type": "ocr_dark",
+          "latency_ms": 28.14,
+          "p5": 1.0,
+          "p10": 0.6,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "red circle target",
+          "type": "regional",
+          "latency_ms": 34.52,
+          "p5": 0.6,
+          "p10": 0.5,
+          "r50": 1.0,
+          "mrr": 0.5,
+          "ndcg10": 0.6511099561635784
+        }
+      ]
+    },
+    {
+      "config": "clip_2view_max_rrf",
+      "indexed_count": 60,
+      "failed_count": 0,
+      "index_time_s": 3.662,
+      "throughput_img_per_s": 16.39,
+      "p5": 0.82,
+      "p10": 0.57,
+      "r50": 1.0,
+      "mrr": 1.0,
+      "ndcg10": 0.995,
+      "latency_p50_ms": 32.92,
+      "latency_p95_ms": 44.76,
+      "ram_before_mb": 1591.7,
+      "ram_after_mb": 2054.9,
+      "vram_mb": null,
+      "db_size_mb": 3.835,
+      "queries": [
+        {
+          "query": "sunny beach ocean",
+          "type": "visual",
+          "latency_ms": 34.88,
+          "p5": 1.0,
+          "p10": 0.8,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "green forest plant",
+          "type": "visual",
+          "latency_ms": 30.75,
+          "p5": 1.0,
+          "p10": 0.8,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "space nebula stars",
+          "type": "visual",
+          "latency_ms": 34.19,
+          "p5": 1.0,
+          "p10": 0.8,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "nebula -screenshot",
+          "type": "negation",
+          "latency_ms": 51.62,
+          "p5": 1.0,
+          "p10": 0.8,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "hubble",
+          "type": "filename",
+          "latency_ms": 29.04,
+          "p5": 0.8,
+          "p10": 0.4,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "bee eater",
+          "type": "filename",
+          "latency_ms": 33.46,
+          "p5": 0.4,
+          "p10": 0.2,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "kingfisher",
+          "type": "filename",
+          "latency_ms": 30.47,
+          "p5": 0.2,
+          "p10": 0.1,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "invoice receipt vendor acme",
+          "type": "ocr",
+          "latency_ms": 36.38,
+          "p5": 1.0,
+          "p10": 0.6,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "instrument calibration",
+          "type": "ocr_dark",
+          "latency_ms": 32.37,
+          "p5": 1.0,
+          "p10": 0.6,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "red circle target",
+          "type": "regional",
+          "latency_ms": 32.05,
+          "p5": 0.8,
+          "p10": 0.6,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 0.9495662644168644
+        }
+      ]
+    },
+    {
+      "config": "clip_2view_weighted_rrf",
+      "indexed_count": 60,
+      "failed_count": 0,
+      "index_time_s": 3.695,
+      "throughput_img_per_s": 16.24,
+      "p5": 0.82,
+      "p10": 0.57,
+      "r50": 1.0,
+      "mrr": 0.95,
+      "ndcg10": 0.9798,
+      "latency_p50_ms": 34.43,
+      "latency_p95_ms": 40.88,
+      "ram_before_mb": 2054.9,
+      "ram_after_mb": 2553.5,
+      "vram_mb": null,
+      "db_size_mb": 3.831,
+      "queries": [
+        {
+          "query": "sunny beach ocean",
+          "type": "visual",
+          "latency_ms": 34.21,
+          "p5": 1.0,
+          "p10": 0.8,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "green forest plant",
+          "type": "visual",
+          "latency_ms": 35.06,
+          "p5": 1.0,
+          "p10": 0.8,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "space nebula stars",
+          "type": "visual",
+          "latency_ms": 36.78,
+          "p5": 1.0,
+          "p10": 0.8,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "nebula -screenshot",
+          "type": "negation",
+          "latency_ms": 44.24,
+          "p5": 1.0,
+          "p10": 0.8,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "hubble",
+          "type": "filename",
+          "latency_ms": 35.79,
+          "p5": 0.8,
+          "p10": 0.4,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "bee eater",
+          "type": "filename",
+          "latency_ms": 30.51,
+          "p5": 0.4,
+          "p10": 0.2,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "kingfisher",
+          "type": "filename",
+          "latency_ms": 28.42,
+          "p5": 0.2,
+          "p10": 0.1,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "invoice receipt vendor acme",
+          "type": "ocr",
+          "latency_ms": 34.64,
+          "p5": 1.0,
+          "p10": 0.6,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "instrument calibration",
+          "type": "ocr_dark",
+          "latency_ms": 30.03,
+          "p5": 1.0,
+          "p10": 0.6,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "red circle target",
+          "type": "regional",
+          "latency_ms": 33.59,
+          "p5": 0.8,
+          "p10": 0.6,
+          "r50": 1.0,
+          "mrr": 0.5,
+          "ndcg10": 0.7982650576674578
+        }
+      ]
+    },
+    {
+      "config": "clip_4view_max_rrf",
+      "indexed_count": 60,
+      "failed_count": 0,
+      "index_time_s": 6.477,
+      "throughput_img_per_s": 9.26,
+      "p5": 0.84,
+      "p10": 0.57,
+      "r50": 1.0,
+      "mrr": 1.0,
+      "ndcg10": 1.0,
+      "latency_p50_ms": 38.05,
+      "latency_p95_ms": 53.23,
+      "ram_before_mb": 2553.5,
+      "ram_after_mb": 3045.8,
+      "vram_mb": null,
+      "db_size_mb": 4.261,
+      "queries": [
+        {
+          "query": "sunny beach ocean",
+          "type": "visual",
+          "latency_ms": 42.23,
+          "p5": 1.0,
+          "p10": 0.8,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "green forest plant",
+          "type": "visual",
+          "latency_ms": 38.63,
+          "p5": 1.0,
+          "p10": 0.8,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "space nebula stars",
+          "type": "visual",
+          "latency_ms": 38.06,
+          "p5": 1.0,
+          "p10": 0.8,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "nebula -screenshot",
+          "type": "negation",
+          "latency_ms": 53.32,
+          "p5": 1.0,
+          "p10": 0.8,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "hubble",
+          "type": "filename",
+          "latency_ms": 35.0,
+          "p5": 0.8,
+          "p10": 0.4,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "bee eater",
+          "type": "filename",
+          "latency_ms": 36.12,
+          "p5": 0.4,
+          "p10": 0.2,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "kingfisher",
+          "type": "filename",
+          "latency_ms": 33.63,
+          "p5": 0.2,
+          "p10": 0.1,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "invoice receipt vendor acme",
+          "type": "ocr",
+          "latency_ms": 53.11,
+          "p5": 1.0,
+          "p10": 0.6,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "instrument calibration",
+          "type": "ocr_dark",
+          "latency_ms": 36.92,
+          "p5": 1.0,
+          "p10": 0.6,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "red circle target",
+          "type": "regional",
+          "latency_ms": 38.04,
+          "p5": 1.0,
+          "p10": 0.6,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        }
+      ]
+    },
+    {
+      "config": "clip_2view_max_weighted",
+      "indexed_count": 60,
+      "failed_count": 0,
+      "index_time_s": 3.89,
+      "throughput_img_per_s": 15.43,
+      "p5": 0.82,
+      "p10": 0.57,
+      "r50": 1.0,
+      "mrr": 1.0,
+      "ndcg10": 0.991,
+      "latency_p50_ms": 33.0,
+      "latency_p95_ms": 43.6,
+      "ram_before_mb": 3045.8,
+      "ram_after_mb": 3559.3,
+      "vram_mb": null,
+      "db_size_mb": 3.835,
+      "queries": [
+        {
+          "query": "sunny beach ocean",
+          "type": "visual",
+          "latency_ms": 32.92,
+          "p5": 1.0,
+          "p10": 0.8,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "green forest plant",
+          "type": "visual",
+          "latency_ms": 31.57,
+          "p5": 1.0,
+          "p10": 0.8,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "space nebula stars",
+          "type": "visual",
+          "latency_ms": 40.87,
+          "p5": 1.0,
+          "p10": 0.8,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "nebula -screenshot",
+          "type": "negation",
+          "latency_ms": 45.84,
+          "p5": 1.0,
+          "p10": 0.8,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "hubble",
+          "type": "filename",
+          "latency_ms": 29.52,
+          "p5": 0.8,
+          "p10": 0.4,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "bee eater",
+          "type": "filename",
+          "latency_ms": 31.48,
+          "p5": 0.4,
+          "p10": 0.2,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "kingfisher",
+          "type": "filename",
+          "latency_ms": 30.54,
+          "p5": 0.2,
+          "p10": 0.1,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "invoice receipt vendor acme",
+          "type": "ocr",
+          "latency_ms": 35.26,
+          "p5": 1.0,
+          "p10": 0.6,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "instrument calibration",
+          "type": "ocr_dark",
+          "latency_ms": 33.21,
+          "p5": 1.0,
+          "p10": 0.6,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "red circle target",
+          "type": "regional",
+          "latency_ms": 33.08,
+          "p5": 0.8,
+          "p10": 0.6,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 0.9099466049873366
+        }
+      ]
+    },
+    {
+      "config": "clip_2view_max_rrf_rerank",
+      "indexed_count": 60,
+      "failed_count": 0,
+      "index_time_s": 3.846,
+      "throughput_img_per_s": 15.6,
+      "p5": 0.7,
+      "p10": 0.55,
+      "r50": 1.0,
+      "mrr": 0.8667,
+      "ndcg10": 0.8946,
+      "latency_p50_ms": 39.98,
+      "latency_p95_ms": 47.99,
+      "ram_before_mb": 3559.3,
+      "ram_after_mb": 4062.7,
+      "vram_mb": null,
+      "db_size_mb": 3.831,
+      "queries": [
+        {
+          "query": "sunny beach ocean",
+          "type": "visual",
+          "latency_ms": 39.1,
+          "p5": 1.0,
+          "p10": 0.8,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "green forest plant",
+          "type": "visual",
+          "latency_ms": 40.3,
+          "p5": 1.0,
+          "p10": 0.8,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "space nebula stars",
+          "type": "visual",
+          "latency_ms": 38.48,
+          "p5": 1.0,
+          "p10": 0.8,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "nebula -screenshot",
+          "type": "negation",
+          "latency_ms": 52.34,
+          "p5": 1.0,
+          "p10": 0.8,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "hubble",
+          "type": "filename",
+          "latency_ms": 35.39,
+          "p5": 0.4,
+          "p10": 0.4,
+          "r50": 1.0,
+          "mrr": 0.5,
+          "ndcg10": 0.7036997876179214
+        },
+        {
+          "query": "bee eater",
+          "type": "filename",
+          "latency_ms": 40.65,
+          "p5": 0.4,
+          "p10": 0.2,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 0.8503449055347546
+        },
+        {
+          "query": "kingfisher",
+          "type": "filename",
+          "latency_ms": 35.45,
+          "p5": 0.2,
+          "p10": 0.1,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "invoice receipt vendor acme",
+          "type": "ocr",
+          "latency_ms": 40.61,
+          "p5": 1.0,
+          "p10": 0.6,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "instrument calibration",
+          "type": "ocr_dark",
+          "latency_ms": 39.66,
+          "p5": 1.0,
+          "p10": 0.6,
+          "r50": 1.0,
+          "mrr": 1.0,
+          "ndcg10": 1.0
+        },
+        {
+          "query": "red circle target",
+          "type": "regional",
+          "latency_ms": 42.67,
+          "p5": 0.0,
+          "p10": 0.4,
+          "r50": 1.0,
+          "mrr": 0.16666666666666666,
+          "ndcg10": 0.39158877288165767
+        }
+      ]
+    }
+  ],
+  "experimental_models": {
+    "google/siglip2-so400m-patch14-384": "Not executed in offline CPU sandbox (model not cached locally). Set IMAGE_SEARCH_MODEL=google/siglip2-so400m-patch14-384 when online.",
+    "embeddinggemma-2": "Evaluated separately (text-focused embedding model; do not mix with visual CLIP/SigLIP collections)."
+  }
+}
