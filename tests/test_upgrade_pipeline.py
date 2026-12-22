@@ -257,6 +257,14 @@ def test_pipeline_handles_corrupt_file_and_cancellation(tmp_path):
 
     assert choose_batch_size(view_count=2, has_cuda=False) >= 2
 
+    import pipeline as pipeline_mod
+    orig_psutil = pipeline_mod.psutil
+    try:
+        pipeline_mod.psutil = None
+        assert choose_batch_size(view_count=2, has_cuda=False) == 16
+    finally:
+        pipeline_mod.psutil = orig_psutil
+
     def prepare_fn(path: str) -> PreparedItem:
         with Image.open(path) as im:
             im.load()

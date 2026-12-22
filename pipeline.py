@@ -11,7 +11,11 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from PIL import ExifTags, Image, ImageOps
-import psutil
+
+try:
+    import psutil
+except ImportError:  # pragma: no cover - optional fallback for minimal deployments
+    psutil = None
 
 
 def choose_batch_size(view_count: int = 2, has_cuda: bool = False, override: Optional[int] = None) -> int:
@@ -21,9 +25,12 @@ def choose_batch_size(view_count: int = 2, has_cuda: bool = False, override: Opt
     views = max(1, int(view_count))
     if has_cuda:
         return max(4, min(64, 64 // views))
-    try:
-        avail_gb = psutil.virtual_memory().available / (1024 ** 3)
-    except Exception:
+    if psutil is not None:
+        try:
+            avail_gb = psutil.virtual_memory().available / (1024 ** 3)
+        except Exception:
+            avail_gb = 4.0
+    else:
         avail_gb = 4.0
     if avail_gb >= 8.0:
         target_views = 64
