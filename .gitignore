@@ -7,5 +7,6 @@ venv/
 .env.*
 !.env.example
 chroma_db/
+media_index.db*
 image_index.pt
 image_index.pt.json
