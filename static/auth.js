@@ -1,6 +1,6 @@
 (() => {
   const KEY_NAME = "imageSearchApiKey";
-  const protectedPaths = new Set(["/index", "/index/cancel", "/clear", "/status", "/search", "/search_image", "/image", "/models", "/registry/check"]);
+  const protectedPaths = new Set(["/index", "/index/cancel", "/clear", "/status", "/search", "/search_image", "/image", "/models", "/registry/check", "/registry/repair"]);
   const nativeFetch = window.fetch.bind(window);
   const apiKey = () => sessionStorage.getItem(KEY_NAME) || "";
 

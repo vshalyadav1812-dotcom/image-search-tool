@@ -44,6 +44,7 @@ _engine: Optional[ImageSearchEngine] = None
 _engine_lock = threading.Lock()
 _index_lock = threading.Lock()
 is_indexing = False
+is_clearing = False
 indexing_error = ""
 last_index_summary = ""
 
@@ -69,7 +70,10 @@ async def require_api_key(api_key: Optional[str] = Depends(api_key_header)) -> N
 
 
 def normalize_user_path(raw_path: str) -> str:
-    """Clean pasted paths (handles Windows quotes, whitespace, file:// URIs, ~, env vars)."""
+    """Clean pasted paths (handles Windows quotes, whitespace, file:// URIs, ~).
+
+    Does NOT call os.path.expandvars() so user input cannot expand or leak server secrets.
+    """
     cleaned = (raw_path or "").strip()
 
     while len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in ('"', "'"):
@@ -85,7 +89,6 @@ def normalize_user_path(raw_path: str) -> str:
     if not cleaned:
         return ""
 
-    cleaned = os.path.expandvars(cleaned)
     if os.name == "nt" and len(cleaned) == 2 and cleaned[1] == ":":
         cleaned += os.sep
 
@@ -111,8 +114,13 @@ def _all_available_roots():
 
 def allowed_roots():
     configured = os.getenv("IMAGE_SEARCH_ALLOWED_ROOTS", "").strip()
-    if not configured or configured == "*":
+    if configured == "*":
         return _all_available_roots()
+    if not configured:
+        # On Windows desktop, default to mounted local drives; on POSIX/cloud, restrict to home.
+        if os.name == "nt":
+            return _all_available_roots()
+        return [Path.home().resolve()]
     raw_roots = configured.split(os.pathsep)
     return [Path(root).expanduser().resolve() for root in raw_roots if root.strip()]
 
@@ -128,19 +136,14 @@ def resolve_allowed_directory(raw_path: str) -> Path:
     try:
         candidate = Path(cleaned).expanduser().resolve(strict=True)
     except (OSError, RuntimeError):
-        raise HTTPException(status_code=400, detail=f"Directory not found: {cleaned}")
-    if candidate.is_file():
-        raise HTTPException(
-            status_code=400,
-            detail=f"Path points to a file, not a directory: {candidate}",
-        )
-    if not candidate.is_dir():
-        raise HTTPException(status_code=400, detail=f"Directory not found: {candidate}")
+        raise HTTPException(status_code=400, detail="Directory not found.")
     if not is_within_allowed_root(candidate):
         raise HTTPException(
             status_code=403,
-            detail=f"Directory is outside configured image roots (IMAGE_SEARCH_ALLOWED_ROOTS): {candidate}",
+            detail="Directory is outside configured image roots (IMAGE_SEARCH_ALLOWED_ROOTS).",
         )
+    if not candidate.is_dir():
+        raise HTTPException(status_code=400, detail="Path must point to a directory.")
     return candidate
 
 
@@ -153,17 +156,27 @@ class IndexRequest(BaseModel):
 def background_index_task(directory: str, skip_ocr: bool, replace_existing: bool = False):
     global is_indexing, indexing_error, last_index_summary
     try:
-        processed, failed = get_engine().index_directory(
-            directory, skip_ocr, replace_existing=replace_existing
-        )
-        if processed == 0 and failed == 0:
-            last_index_summary = f"No supported images found in {directory}."
-        elif failed > 0:
-            last_index_summary = f"Indexed {processed} images ({failed} failed)."
-        else:
-            last_index_summary = f"Indexed {processed} images."
-    except Exception as e:
-        indexing_error = str(e)
+        engine = get_engine()
+        try:
+            processed, failed = engine.index_directory(
+                directory, skip_ocr, replace_existing=replace_existing, reset_cancel=False
+            )
+        except TypeError:
+            processed, failed = engine.index_directory(
+                directory, skip_ocr, replace_existing=replace_existing
+            )
+        with _index_lock:
+            if getattr(engine, "last_cancelled", False):
+                last_index_summary = f"Indexing cancelled after {processed} images."
+            elif processed == 0 and failed == 0:
+                last_index_summary = "No supported images found in the selected directory."
+            elif failed > 0:
+                last_index_summary = f"Indexed {processed} images ({failed} failed)."
+            else:
+                last_index_summary = f"Indexed {processed} images."
+    except Exception:
+        with _index_lock:
+            indexing_error = "Indexing failed. Check server logs for details."
         logger.exception("Image indexing failed")
     finally:
         with _index_lock:
@@ -180,7 +193,14 @@ async def serve_index():
     auth_path = static_root / "auth.js"
     auth_version = hashlib.sha256(auth_path.read_bytes()).hexdigest()[:12] if auth_path.is_file() else "1"
     html = html.replace("</body>", f'<script src="/auth.js?v={auth_version}"></script></body>')
-    return HTMLResponse(content=html, headers={"Cache-Control": "no-store"})
+    return HTMLResponse(
+        content=html,
+        headers={
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+            "X-Frame-Options": "DENY",
+        },
+    )
 
 
 @app.post("/index", dependencies=[Depends(require_api_key)])
@@ -188,10 +208,12 @@ async def index_images(request: IndexRequest, background_tasks: BackgroundTasks)
     global is_indexing, indexing_error, last_index_summary
     directory = resolve_allowed_directory(request.directory)
     with _index_lock:
-        if is_indexing:
-            raise HTTPException(status_code=409, detail="Indexing is already in progress")
+        if is_indexing or is_clearing:
+            raise HTTPException(status_code=409, detail="Indexing or clearing is already in progress")
         indexing_error = ""
         last_index_summary = ""
+        if _engine is not None and hasattr(_engine, "reset_cancel"):
+            _engine.reset_cancel()
         is_indexing = True
     background_tasks.add_task(
         background_index_task,
@@ -204,18 +226,23 @@ async def index_images(request: IndexRequest, background_tasks: BackgroundTasks)
 
 @app.post("/clear", dependencies=[Depends(require_api_key)])
 async def clear_database():
-    global indexing_error, last_index_summary
+    global is_clearing, indexing_error, last_index_summary
     with _index_lock:
-        if is_indexing:
+        if is_indexing or is_clearing:
             raise HTTPException(status_code=409, detail="Cannot clear database while indexing is in progress")
+        is_clearing = True
     try:
         removed = get_engine().clear_database()
-        indexing_error = ""
-        last_index_summary = f"Cleared {removed} records from database."
+        with _index_lock:
+            indexing_error = ""
+            last_index_summary = f"Cleared {removed} records from database."
         return {"cleared": removed, "message": last_index_summary}
     except Exception:
         logger.exception("Failed to clear database")
         raise HTTPException(status_code=500, detail="Failed to clear database")
+    finally:
+        with _index_lock:
+            is_clearing = False
 
 
 @app.post("/index/cancel", dependencies=[Depends(require_api_key)])
@@ -249,6 +276,41 @@ async def registry_check():
     except Exception:
         logger.exception("Consistency check failed")
         raise HTTPException(status_code=500, detail="Consistency check failed")
+
+
+@app.post("/registry/repair", dependencies=[Depends(require_api_key)])
+async def registry_repair():
+    with _index_lock:
+        if is_indexing or is_clearing:
+            raise HTTPException(status_code=409, detail="Cannot repair registry while indexing or clearing")
+    try:
+        return get_engine().repair_consistency()
+    except Exception:
+        logger.exception("Consistency repair failed")
+        raise HTTPException(status_code=500, detail="Consistency repair failed")
+
+
+def get_legacy_record_count(db_path: str = "./chroma_db") -> int:
+    """Read-only check for pre-migration legacy images_collection record count."""
+    sqlite_path = Path(db_path) / "chroma.sqlite3"
+    if not sqlite_path.is_file():
+        return 0
+    conn: Optional[sqlite3.Connection] = None
+    try:
+        conn = sqlite3.connect(f"file:{sqlite_path.resolve()}?mode=ro", uri=True)
+        row = conn.execute(
+            "SELECT COUNT(*) FROM embeddings e "
+            "JOIN segments s ON e.segment_id = s.id "
+            "JOIN collections c ON s.collection = c.id "
+            "WHERE c.name = ?",
+            ("images_collection",),
+        ).fetchone()
+        return int(row[0]) if row else 0
+    except Exception:
+        return 0
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 def get_persisted_record_count(db_path: str = "./chroma_db") -> int:
@@ -379,6 +441,7 @@ async def get_status():
         count = get_persisted_record_count()
         if count > 0:
             folders = get_persisted_folders()
+    legacy_count = get_legacy_record_count()
     return {
         "is_indexing": is_indexing,
         "image_count": count,
@@ -391,6 +454,8 @@ async def get_status():
         "throughput_img_per_s": throughput,
         "model_id": model_id,
         "collection_name": collection_name,
+        "legacy_collection_detected": legacy_count > 0,
+        "legacy_record_count": legacy_count,
         "last_error": indexing_error,
         "last_message": last_index_summary,
         "folders": folders,
@@ -470,7 +535,7 @@ async def get_image(path: str = Query(..., min_length=1, max_length=4096)):
             rec = store.get_media(stable_media_id(str(image_path)))
             if rec and rec.get("index_status") == "indexed":
                 indexed_paths.add(image_path)
-        if image_path not in indexed_paths:
+        else:
             collection = engine.collection
             indexed = collection.get(where={"path": str(image_path)}, include=["metadatas"])
             for item in indexed.get("metadatas") or []:
@@ -509,11 +574,15 @@ async def get_image(path: str = Query(..., min_length=1, max_length=4096)):
                 img_io = io.BytesIO()
                 img.save(img_io, "JPEG", quality=88)
                 img_io.seek(0)
-            return StreamingResponse(img_io, media_type="image/jpeg")
+            return StreamingResponse(
+                img_io,
+                media_type="image/jpeg",
+                headers={"X-Content-Type-Options": "nosniff"},
+            )
         except Exception:
             logger.exception("Image conversion failed")
             raise HTTPException(status_code=415, detail="Image format could not be converted")
-    return FileResponse(image_path)
+    return FileResponse(image_path, headers={"X-Content-Type-Options": "nosniff"})
 
 
 static_dir = Path(__file__).resolve().parent / "static"
